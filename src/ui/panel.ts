@@ -5,6 +5,7 @@ export interface PanelCallbacks {
   onReload: () => void;
   onStopTask: () => void;
   onClose: () => void;
+  onResumeLoad: () => void;
   onSearchChange: (query: string) => void;
   onRegexToggle: (useRegex: boolean) => void;
   onProtectPinnedToggle: (protect: boolean) => void;
@@ -281,6 +282,7 @@ export class ChatListPanel {
   private readonly statusText: HTMLSpanElement;
   private readonly reloadBtn: HTMLButtonElement;
   private readonly stopBtn: HTMLButtonElement;
+  private readonly resumeBtn: HTMLButtonElement;
   private readonly searchInput: HTMLInputElement;
   private readonly regexCheckbox: HTMLInputElement;
   private readonly protectPinnedCheckbox: HTMLInputElement;
@@ -422,7 +424,16 @@ export class ChatListPanel {
       callbacks.onRetryFailed(),
     );
     this.retryBtn.style.display = 'none';
-    statusBar.append(this.statusText, this.retryBtn);
+
+    this.resumeBtn = this.makeBtn('继续加载', 'gcc-btn gcc-btn-primary', () =>
+      callbacks.onResumeLoad(),
+    );
+    this.resumeBtn.style.display = 'none';
+
+    const statusActions = document.createElement('div');
+    statusActions.className = 'gcc-sel-btns';
+    statusActions.append(this.retryBtn, this.resumeBtn);
+    statusBar.append(this.statusText, statusActions);
 
     // Error & Sync banners
     this.errorBox = document.createElement('div');
@@ -539,6 +550,10 @@ export class ChatListPanel {
     } else {
       this.retryBtn.style.display = 'none';
     }
+  }
+
+  public setResumeLoad(visible: boolean): void {
+    this.resumeBtn.style.display = visible ? 'inline-block' : 'none';
   }
 
   public updateSelectionSummary(selectedCount: number, busy: boolean): void {

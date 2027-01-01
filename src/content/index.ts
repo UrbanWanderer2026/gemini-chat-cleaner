@@ -25,6 +25,7 @@ let activeAbortController: AbortController | null = null;
 let hasLoadedOnce = false;
 let windowLimit = WINDOW_STEP;
 let lastFailedDeleteItems: ChatItem[] = [];
+let resumeCursor: string | null = null;
 
 function isContextInvalidatedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
@@ -60,7 +61,7 @@ function getOrCreatePanel(): ChatListPanel {
 
   panel = new ChatListPanel({
     onReload: () => {
-      void startLoadingChats();
+      void startLoadingChats(false);
     },
     onStopTask: () => {
       activeAbortController?.abort();
@@ -68,6 +69,9 @@ function getOrCreatePanel(): ChatListPanel {
     onClose: () => {
       activeAbortController?.abort();
       panel?.hide();
+    },
+    onResumeLoad: () => {
+      void startLoadingChats(true);
     },
     onSearchChange: (query) => {
       windowLimit = WINDOW_STEP;
@@ -183,18 +187,26 @@ function getOrCreatePanel(): ChatListPanel {
   return panel;
 }
 
-async function startLoadingChats(): Promise<void> {
+async function startLoadingChats(resume = false): Promise<void> {
   const ui = getOrCreatePanel();
   activeAbortController?.abort();
   const controller = new AbortController();
   activeAbortController = controller;
   const isStale = (): boolean => activeAbortController !== controller;
 
-  windowLimit = WINDOW_STEP;
-  store.setItems([]);
+  const baseItems: ChatItem[] = resume ? store.getAllItems() : [];
+  const startCursor: string | null = resume ? resumeCursor : null;
+
+  if (!resume) {
+    windowLimit = WINDOW_STEP;
+    store.setItems([]);
+    resumeCursor = null;
+  }
+
   ui.setError(null);
   ui.setSyncBanner(null);
   ui.setRetryFailedCount(0);
+  ui.setResumeLoad(false);
   renderListView();
   ui.setBusy(true, '正在与页面主世界建立 PING/PONG 桥接...');
 
@@ -214,7 +226,7 @@ async function startLoadingChats(): Promise<void> {
 
     ui.setBusy(true, '已连接，正在分页拉取全量对话...');
     const cfg = getRpcConfig();
-    let accumulated: ChatItem[] = [];
+    let accumulated: ChatItem[] = baseItems.slice();
 
     const result = await fetchAllChats(callGeminiRpc, {
       rpcId: cfg.listChats,
@@ -222,6 +234,8 @@ async function startLoadingChats(): Promise<void> {
       minDelayMs: 150,
       maxDelayMs: 250,
       signal: controller.signal,
+      startCursor,
+      existingIds: baseItems.map((c) => c.chatId),
       onProgress: (loadedCount, pageCount, batch) => {
         if (isStale() || controller.signal.aborted) {
           return;
@@ -239,16 +253,33 @@ async function startLoadingChats(): Promise<void> {
       return;
     }
 
-    store.setItems(result.items);
-    if (result.stopReason === 'completed') {
+    const finalItems = baseItems.concat(result.items);
+    store.setItems(finalItems);
+    resumeCursor = result.nextCursor;
+
+    if (result.loadEndReason === 'error') {
+      handleError(ui, result.error);
+      ui.setBusy(false, '加载出错');
+      ui.setResumeLoad(false);
+      return;
+    }
+
+    if (result.loadEndReason === 'exhausted') {
       hasLoadedOnce = true;
-      ui.setBusy(false, `全量加载完成：共 ${result.items.length} 条对话（${result.pageCount} 页）`);
-    } else if (result.stopReason === 'max_pages') {
-      ui.setBusy(false, `已触发最大页数保护（${result.pageCount} 页）：展示 ${result.items.length} 条`);
-    } else if (result.stopReason === 'cursor_loop') {
-      ui.setBusy(false, `检测到重复游标并中止：展示 ${result.items.length} 条`);
+      ui.setBusy(false, `已加载全部 ${finalItems.length} 条对话`);
+      ui.setResumeLoad(false);
+    } else if (result.loadEndReason === 'max_pages_reached') {
+      hasLoadedOnce = true;
+      ui.setBusy(false, `已触达加载上限，当前 ${finalItems.length} 条（可继续加载）`);
+      ui.setResumeLoad(result.nextCursor !== null);
+    } else if (result.loadEndReason === 'cursor_loop') {
+      hasLoadedOnce = true;
+      ui.setBusy(false, `检测到重复游标已停止：当前 ${finalItems.length} 条`);
+      ui.setResumeLoad(false);
     } else {
-      ui.setBusy(false, `已停止加载：当前保留 ${result.items.length} 条（${result.pageCount} 页）`);
+      // aborted
+      ui.setBusy(false, `已中止加载：当前 ${finalItems.length} 条`);
+      ui.setResumeLoad(result.nextCursor !== null);
     }
   } catch (err) {
     if (isStale()) {
@@ -256,6 +287,7 @@ async function startLoadingChats(): Promise<void> {
     }
     handleError(ui, err);
     ui.setBusy(false, '加载中断');
+    ui.setResumeLoad(false);
   } finally {
     if (activeAbortController === controller) {
       activeAbortController = null;
@@ -496,7 +528,7 @@ function handleTogglePanel(): void {
   }
   ui.show();
   if (!hasLoadedOnce) {
-    void startLoadingChats();
+    void startLoadingChats(false);
   }
 }
 
