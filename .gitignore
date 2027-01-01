@@ -1,0 +1,23 @@
+# Dependencies & Build
+node_modules/
+dist/
+coverage/
+
+# Privacy & Raw Protocol Captures (Gate 0 / Security Rule)
+.env
+.env.*
+*.har
+*.raw.json
+*capture*
+*cookies*
+*cookie*
+*snlm0e*
+*private*
+tests/fixtures/*.local.json
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

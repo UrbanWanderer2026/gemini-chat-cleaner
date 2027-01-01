@@ -1,0 +1,22 @@
+{
+  "name": "gemini-chat-cleaner",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Lightweight Chrome MV3 extension for full-history Gemini chat listing, filtering, Markdown export, and safe bulk deletion.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "compile": "tsc --noEmit",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "build": "node scripts/build.mjs",
+    "check:iife": "node scripts/check-iife.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "@types/node": "^18.19.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
