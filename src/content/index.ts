@@ -7,6 +7,7 @@ import {
 } from '../exporter/exportAndDelete';
 import { isHighRiskDeleteBatch, runDeleteQueue } from '../protocol/deleteChat';
 import { fetchAllChats } from '../protocol/listChats';
+import { BATCHEXECUTE_DEVTOOLS_FILTER, probeListConnectivity } from '../protocol/probe';
 import { FilterSelectionStore, type TimePreset } from '../selection/filterStore';
 import { isTogglePanelMessage } from '../shared/bridgeGuards';
 import { loadUserPrefs, saveUserPrefs, type Locale } from '../shared/prefs';
@@ -36,6 +37,7 @@ let resumeCursor: string | null = null;
 let currentAccountPath = '';
 let taskMinimized = false;
 let lastTaskProgress = { completed: 0, total: 0 };
+let consecutiveHttp400 = 0;
 
 // Locale + prefs state (persisted under gcc_v2_ namespace with try/catch).
 const safeStorage: Pick<Storage, 'getItem' | 'setItem'> = {
@@ -301,6 +303,22 @@ function getOrCreatePanel(): ChatListPanel {
         taskMinimized = false;
         panel?.setCapsule(false, 0, 0);
         panel?.show();
+      },
+      onOpenDiagnostics: () => {
+        panel?.openSettings(true);
+      },
+      onCopyFilter: async () => {
+        await copyText(BATCHEXECUTE_DEVTOOLS_FILTER);
+      },
+      onTestConnectivity: async () => {
+        const cfg = getRpcConfig();
+        const res = await probeListConnectivity(callGeminiRpc, cfg.listChats);
+        if (res.ok) {
+          return t(currentLocale, 'settings.testOk', { count: res.itemCount });
+        }
+        return t(currentLocale, 'settings.testFail', {
+          message: res.errorMessage ?? res.errorCode ?? 'unknown',
+        });
       },
     },
     currentLocale,
@@ -706,16 +724,23 @@ function applyDeleteOutcome(
 }
 
 function handleError(ui: ChatListPanel, err: unknown): void {
+  const isParse = err instanceof RpcError && err.code === 'PARSE_ERROR';
+  const isHttp400 = err instanceof RpcError && err.status === 400;
+  consecutiveHttp400 = isHttp400 ? consecutiveHttp400 + 1 : 0;
+  const showDiagnostics = isParse || consecutiveHttp400 >= 2;
+
+  let message: string;
   if (isContextInvalidatedError(err)) {
-    ui.setError(t(currentLocale, 'err.invalidated'));
+    message = t(currentLocale, 'err.invalidated');
   } else if (err instanceof RpcError && err.code === 'MISSING_CREDENTIALS') {
-    ui.setError(t(currentLocale, 'err.credentials'));
+    message = t(currentLocale, 'err.credentials');
   } else if (err instanceof RpcError) {
-    ui.setError(err.message);
+    message = err.message;
   } else {
     const msg = err instanceof Error ? err.message : String(err);
-    ui.setError(t(currentLocale, 'err.generic', { message: msg }));
+    message = t(currentLocale, 'err.generic', { message: msg });
   }
+  ui.setError(message, showDiagnostics);
 }
 
 function handleTogglePanel(): void {
@@ -781,6 +806,30 @@ function isNativeEditable(target: EventTarget | null): boolean {
     return true;
   }
   return target.isContentEditable;
+}
+
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fall through to the legacy path below.
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    // Best-effort only.
+  }
+  document.body.removeChild(ta);
 }
 
 function registerRuntimeListener(): void {

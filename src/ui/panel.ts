@@ -40,6 +40,9 @@ export interface PanelCallbacks {
   onChipChange: (chip: QuickChip) => void;
   onMinimizeTask: () => void;
   onExpandTask: () => void;
+  onOpenDiagnostics: () => void;
+  onCopyFilter: () => Promise<void>;
+  onTestConnectivity: () => Promise<string>;
 }
 
 export interface PanelConfirmOptions {
@@ -825,6 +828,8 @@ export class ChatListPanel {
       onToggleFloatingButton: (show) => this.callbacks.onToggleFloatingButton(show),
       onSaveRpcConfig: (cfg) => this.callbacks.onSaveRpcConfig(cfg),
       onGetRpcConfig: () => this.callbacks.onGetRpcConfig(),
+      onCopyFilter: () => this.callbacks.onCopyFilter(),
+      onTestConnectivity: () => this.callbacks.onTestConnectivity(),
       onClose: () => {
         /* focus is restored by the drawer */
       },
@@ -912,13 +917,21 @@ export class ChatListPanel {
     this.minimizeBtn.style.display = visible ? 'inline-block' : 'none';
   }
 
-  public setError(message: string | null): void {
+  public setError(message: string | null, showDiagnostics = false): void {
+    this.errorBox.textContent = '';
     if (!message) {
-      this.errorBox.textContent = '';
       this.errorBox.classList.add('hidden');
       return;
     }
-    this.errorBox.textContent = message;
+    const text = document.createElement('span');
+    text.textContent = message;
+    this.errorBox.appendChild(text);
+    if (showDiagnostics) {
+      const btn = this.makeBtn(t(this.locale, 'err.openDiagnostics'), 'gcc-btn', () =>
+        this.callbacks.onOpenDiagnostics(),
+      );
+      this.errorBox.appendChild(btn);
+    }
     this.errorBox.classList.remove('hidden');
   }
 
@@ -1038,9 +1051,9 @@ export class ChatListPanel {
     this.confirmModal.open(full);
   }
 
-  public openSettings(): void {
+  public openSettings(expandAdvanced = false): void {
     this.confirmModal.close();
-    this.settingsDrawer.open();
+    this.settingsDrawer.open(expandAdvanced);
   }
 
   public closeModal(): void {

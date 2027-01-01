@@ -260,6 +260,10 @@ export const STRINGS = {
     'zh-CN': '正则表达式错误：{message}',
     en: 'Regex error: {message}',
   },
+  'err.openDiagnostics': {
+    'zh-CN': '打开高级排查',
+    en: 'Open diagnostics',
+  },
 
   'account.label': { 'zh-CN': '账号路径：{path}', en: 'Account: {path}' },
 

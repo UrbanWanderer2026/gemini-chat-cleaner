@@ -10,6 +10,8 @@ export interface SettingsDrawerCallbacks {
   onToggleFloatingButton: (show: boolean) => void;
   onSaveRpcConfig: (cfg: Partial<RpcIdConfig>) => RpcIdConfig;
   onGetRpcConfig: () => RpcIdConfig;
+  onCopyFilter: () => Promise<void>;
+  onTestConnectivity: () => Promise<string>;
   onClose: () => void;
 }
 
@@ -50,11 +52,11 @@ export class SettingsDrawer {
     return this.openFlag;
   }
 
-  public open(): void {
+  public open(expandAdvanced = false): void {
     this.openFlag = true;
     this.previouslyFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    this.render();
+    this.render(expandAdvanced);
     this.root.classList.remove('hidden');
     document.addEventListener('keydown', this.handleKeydown, true);
     this.focusFirst();
@@ -72,7 +74,7 @@ export class SettingsDrawer {
     this.restoreFocus();
   }
 
-  private render(): void {
+  private render(expandAdvanced = false): void {
     this.box.textContent = '';
     const locale = this.callbacks.getLocale();
     const savedLocale = this.callbacks.getSavedLocale();
@@ -126,6 +128,46 @@ export class SettingsDrawer {
     const readInput = this.makeField(t(locale, 'settings.rpcRead'), cfg.readChat);
     const delInput = this.makeField(t(locale, 'settings.rpcDelete'), cfg.deleteChat);
 
+    // Advanced diagnostics (default collapsed; auto-expanded when reached from an error banner).
+    const advanced = document.createElement('details');
+    advanced.className = 'gcc-advanced';
+    advanced.open = expandAdvanced;
+    const summary = document.createElement('summary');
+    summary.textContent = t(locale, 'settings.advanced');
+    const advancedHint = document.createElement('p');
+    advancedHint.className = 'gcc-settings-hint';
+    advancedHint.textContent = t(locale, 'settings.advancedHint');
+
+    const advancedBtns = document.createElement('div');
+    advancedBtns.className = 'gcc-modal-actions';
+    advancedBtns.style.justifyContent = 'flex-start';
+
+    const copyFilterBtn = this.makeBtn(t(locale, 'settings.copyFilter'), 'gcc-btn', () => {
+      void this.callbacks.onCopyFilter().then(() => {
+        copyFilterBtn.textContent = t(locale, 'confirm.copied');
+        window.setTimeout(() => {
+          copyFilterBtn.textContent = t(locale, 'settings.copyFilter');
+        }, 1500);
+      });
+    });
+
+    const testBtn = this.makeBtn(t(locale, 'settings.testConnectivity'), 'gcc-btn', () => {
+      testBtn.disabled = true;
+      testBtn.textContent = t(locale, 'settings.testing');
+      void this.callbacks.onTestConnectivity().then((message) => {
+        resultSpan.textContent = message;
+        testBtn.disabled = false;
+        testBtn.textContent = t(locale, 'settings.testConnectivity');
+      });
+    });
+
+    const resultSpan = document.createElement('span');
+    resultSpan.className = 'gcc-settings-hint';
+    resultSpan.style.margin = '4px 0 0';
+
+    advancedBtns.append(copyFilterBtn, testBtn);
+    advanced.append(summary, advancedHint, advancedBtns, resultSpan);
+
     const actions = document.createElement('div');
     actions.className = 'gcc-modal-actions';
     const cancelBtn = this.makeBtn(t(locale, 'confirm.cancel'), 'gcc-btn', () => this.close());
@@ -157,6 +199,7 @@ export class SettingsDrawer {
       listInput.wrap,
       readInput.wrap,
       delInput.wrap,
+      advanced,
       actions,
     );
   }
