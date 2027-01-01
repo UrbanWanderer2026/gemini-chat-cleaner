@@ -40,4 +40,35 @@ describe('i18n', () => {
     expect(detectInitialLocale(undefined, undefined)).toBe('zh-CN');
     expect(detectInitialLocale('', '')).toBe('zh-CN');
   });
+
+  it('covers the export / delete-export progress and clipboard failure wording', () => {
+    // Regression: the export paths used to hard-code Chinese status strings.
+    const requiredKeys = [
+      'task.exportPreparing',
+      'task.exportProgress',
+      'task.exportAborted',
+      'task.exportPartialFail',
+      'task.exportPartialDone',
+      'task.exportDone',
+      'task.exportInterrupted',
+      'task.exportDeletePreparing',
+      'task.exportStageProgress',
+      'task.exportDeleteDeleting',
+      'err.exportBlockedAborted',
+      'err.exportBlockedFailed',
+      'status.deleteBlocked',
+      'task.exportDeleteInterrupted',
+      'confirm.copyFailed',
+    ] as const;
+    for (const key of requiredKeys) {
+      expect(STRINGS[key], `missing key ${key}`).toBeDefined();
+      expect(STRINGS[key]['zh-CN']).not.toBe(STRINGS[key].en);
+    }
+    expect(
+      t('en', 'task.exportDone', { count: 3 }),
+    ).toContain('3');
+    expect(
+      t('zh-CN', 'task.deleteProgress', { ok: 2, fail: 0, total: 10 }),
+    ).toBe('正在删除：成功 2 / 失败 0 / 共 10');
+  });
 });

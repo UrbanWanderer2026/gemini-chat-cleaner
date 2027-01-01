@@ -1,5 +1,10 @@
 import type { Locale } from '../shared/prefs';
 import type { ChatItem } from '../shared/types';
+import {
+  activeElementInRoot,
+  deepActiveElement,
+  focusTrapRedirect,
+} from './focusTrap';
 import { t } from './i18n';
 import { accountPathLabel } from './state';
 
@@ -56,8 +61,10 @@ export class ConfirmModal {
     this.clearCooldown();
     this.options = options;
     this.openFlag = true;
-    this.previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const rootNode = this.root.getRootNode();
+    this.previouslyFocused = deepActiveElement(
+      rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document,
+    );
     this.render();
     this.root.classList.remove('hidden');
     document.addEventListener('keydown', this.handleKeydown, true);
@@ -145,8 +152,8 @@ export class ConfirmModal {
     // One-click copy of the deletion title/time summary.
     if (summaryText) {
       const copyBtn = this.makeBtn(t(locale, 'confirm.copySummary'), 'gcc-btn', () => {
-        void copyToClipboard(summaryText).then(() => {
-          copyBtn.textContent = t(locale, 'confirm.copied');
+        void copyToClipboard(summaryText).then((ok) => {
+          copyBtn.textContent = t(locale, ok ? 'confirm.copied' : 'confirm.copyFailed');
           window.setTimeout(() => {
             copyBtn.textContent = t(locale, 'confirm.copySummary');
           }, 1500);
@@ -242,16 +249,25 @@ export class ConfirmModal {
       }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-
-      if (event.shiftKey) {
-        if (active === first || !this.box.contains(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !this.box.contains(active)) {
+      // Shadow DOM safe: document.activeElement is the shadow host, so read
+      // the active element from the dialog's own root node instead.
+      const rootNode = this.box.getRootNode();
+      const active =
+        rootNode instanceof ShadowRoot || rootNode instanceof Document
+          ? activeElementInRoot(rootNode)
+          : document.activeElement;
+      const redirect = focusTrapRedirect({
+        shiftKey: event.shiftKey,
+        activeInside: active !== null && this.box.contains(active),
+        activeIsFirst: active === first,
+        activeIsLast: active === last,
+      });
+      if (redirect === 'first') {
         event.preventDefault();
         first.focus();
+      } else if (redirect === 'last') {
+        event.preventDefault();
+        last.focus();
       }
     }
   };
@@ -273,7 +289,7 @@ export class ConfirmModal {
   }
 
   private restoreFocus(): void {
-    if (this.previouslyFocused && document.contains(this.previouslyFocused)) {
+    if (this.previouslyFocused && this.previouslyFocused.isConnected) {
       this.previouslyFocused.focus();
     }
   }
@@ -286,17 +302,23 @@ export class ConfirmModal {
   }
 }
 
-function copyToClipboard(text: string): Promise<void> {
+/**
+ * Copies text and resolves to `true` only when one of the copy paths actually
+ * succeeded, so the UI never claims "Copied" when both paths failed.
+ */
+async function copyToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
-    return navigator.clipboard.writeText(text).catch(() => {
-      fallbackCopy(text);
-    });
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the legacy path.
+    }
   }
-  fallbackCopy(text);
-  return Promise.resolve();
+  return fallbackCopy(text);
 }
 
-function fallbackCopy(text: string): void {
+function fallbackCopy(text: string): boolean {
   const ta = document.createElement('textarea');
   ta.value = text;
   ta.setAttribute('readonly', '');
@@ -304,10 +326,12 @@ function fallbackCopy(text: string): void {
   ta.style.opacity = '0';
   document.body.appendChild(ta);
   ta.select();
+  let ok = false;
   try {
-    document.execCommand('copy');
+    ok = document.execCommand('copy');
   } catch {
-    // Clipboard fallback is best-effort; ignore failures.
+    ok = false;
   }
   document.body.removeChild(ta);
+  return ok;
 }

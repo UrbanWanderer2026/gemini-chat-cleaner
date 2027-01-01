@@ -315,9 +315,75 @@ export const STRINGS = {
     'zh-CN': '{prefix}：成功 {ok} 条，失败 {fail} 条',
     en: '{prefix}: {ok} succeeded, {fail} failed',
   },
+
+  // V2 fixes: export / export-and-delete progress and status wording
+  'task.exportPreparing': {
+    'zh-CN': '正在限流导出 {count} 条对话为 Markdown ZIP（按 Esc 中止）...',
+    en: 'Exporting {count} chats to a Markdown ZIP (rate-limited, Esc to abort)...',
+  },
+  'task.exportProgress': {
+    'zh-CN': '正在导出：已完成 {completed} / 失败 {failed} / 共 {total}（按 Esc 中止）',
+    en: 'Exporting: {completed} done / {failed} failed / {total} total (Esc to abort)',
+  },
+  'task.exportAborted': {
+    'zh-CN': '导出已中止（已打包 {count} 条）',
+    en: 'Export aborted ({count} packaged)',
+  },
+  'task.exportPartialFail': {
+    'zh-CN': '有 {count} 条对话导出失败，其余 {ok} 条已打包下载。',
+    en: '{count} chats failed to export; the other {ok} were packaged and downloaded.',
+  },
+  'task.exportPartialDone': {
+    'zh-CN': '导出部分完成：成功 {ok} / 失败 {fail}',
+    en: 'Export partially complete: {ok} ok / {fail} failed',
+  },
+  'task.exportDone': {
+    'zh-CN': '导出完成：共 {count} 条 Markdown 已打包下载',
+    en: 'Export complete: {count} Markdown files downloaded as ZIP',
+  },
+  'task.exportInterrupted': { 'zh-CN': '导出中断', en: 'Export interrupted' },
+  'task.exportDeletePreparing': {
+    'zh-CN': '阶段 1/2：正在导出 {count} 条对话（失败将自动阻断删除）...',
+    en: 'Stage 1/2: exporting {count} chats (any failure blocks deletion)...',
+  },
+  'task.exportStageProgress': {
+    'zh-CN': '阶段 1/2 导出中：{completed}/{total}（失败 {failed}）',
+    en: 'Stage 1/2 exporting: {completed}/{total} ({failed} failed)',
+  },
+  'task.exportDeleteDeleting': {
+    'zh-CN': '阶段 2/2 删除中：成功 {completed}/{total}（失败 {failed}）',
+    en: 'Stage 2/2 deleting: {completed}/{total} ok ({failed} failed)',
+  },
+  'err.exportBlockedAborted': {
+    'zh-CN': '导出阶段已被用户中止，已自动阻断删除操作（零条对话被删）。',
+    en: 'Export was aborted by the user; deletion was blocked automatically (0 chats deleted).',
+  },
+  'err.exportBlockedFailed': {
+    'zh-CN': '导出阶段有 {count} 条失败，已自动阻断删除操作以防数据丢失。',
+    en: '{count} chats failed to export; deletion was blocked automatically to prevent data loss.',
+  },
+  'status.deleteBlocked': {
+    'zh-CN': '已阻断删除（导出未全部成功）',
+    en: 'Deletion blocked (export did not fully succeed)',
+  },
+  'task.exportDeleteInterrupted': {
+    'zh-CN': '导出并删除中断',
+    en: 'Export & delete interrupted',
+  },
+  'confirm.copyFailed': {
+    'zh-CN': '复制失败，请手动复制',
+    en: 'Copy failed, please copy manually',
+  },
 } as const;
 
 export type I18nKey = keyof typeof STRINGS;
+
+export type I18nParams = Record<string, string | number>;
+
+export interface I18nStatus {
+  key: I18nKey;
+  params?: I18nParams;
+}
 
 /**
  * Detects initial locale. Priority (highest first) is handled by the caller:

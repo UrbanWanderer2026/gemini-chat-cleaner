@@ -1,9 +1,10 @@
 import type { Locale } from '../shared/prefs';
 import type { RpcIdConfig } from '../shared/rpcConfig';
 import type { ChatItem } from '../shared/types';
+import { localDateInputToMs } from '../selection/dateInput';
 import type { QuickChip, SortOrder, TimePreset } from '../selection/filterStore';
 import { ConfirmModal, type ConfirmModalOptions } from './confirmModal';
-import { t, type I18nKey } from './i18n';
+import { t, type I18nKey, type I18nParams, type I18nStatus } from './i18n';
 import { SettingsDrawer } from './settingsDrawer';
 import { accountPathLabel } from './state';
 
@@ -41,7 +42,7 @@ export interface PanelCallbacks {
   onMinimizeTask: () => void;
   onExpandTask: () => void;
   onOpenDiagnostics: () => void;
-  onCopyFilter: () => Promise<void>;
+  onCopyFilter: () => Promise<boolean>;
   onTestConnectivity: () => Promise<string>;
 }
 
@@ -54,6 +55,15 @@ export interface PanelConfirmOptions {
   safetyAnchor?: { pinned: number; unselected: number };
   summaryText?: string;
   onConfirm: () => void;
+}
+
+interface RenderWindowParams {
+  items: ChatItem[];
+  totalCount: number;
+  visibleCount: number;
+  hasMore: boolean;
+  isSelected: (chatId: string) => boolean;
+  isSelectable: (item: ChatItem) => boolean;
 }
 
 const HOST_ID = 'gemini-chat-cleaner-root';
@@ -112,6 +122,7 @@ const PANEL_STYLES = `
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .gcc-header-account.hidden { display: none; }
   .gcc-actions { display: flex; align-items: center; gap: 5px; }
   .gcc-btn {
     border: 1px solid #cbd5e1;
@@ -135,7 +146,8 @@ const PANEL_STYLES = `
   .gcc-btn-close { width: 26px; height: 26px; padding: 0; font-size: 16px; line-height: 1; }
   .gcc-btn:focus-visible, .gcc-input:focus-visible, .gcc-item-checkbox:focus-visible,
   .gcc-item-title:focus-visible, .gcc-float-btn:focus-visible, select:focus-visible,
-  .gcc-filter-select:focus-visible, .gcc-date-input:focus-visible, .gcc-capsule-stop:focus-visible {
+  .gcc-filter-select:focus-visible, .gcc-date-input:focus-visible, .gcc-capsule-stop:focus-visible,
+  summary:focus-visible {
     outline: 2px solid #2563eb;
     outline-offset: 2px;
   }
@@ -226,6 +238,7 @@ const PANEL_STYLES = `
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    flex-wrap: wrap;
   }
   .gcc-banner {
     margin: 8px 14px 0;
@@ -301,7 +314,6 @@ const PANEL_STYLES = `
     flex-wrap: wrap;
   }
   .gcc-footer-left { font-size: 12px; font-weight: 600; color: #0f172a; }
-  .gcc-footer-actions { display: flex; align-items: center; gap: 6px; }
   .gcc-zones { display: flex; flex-direction: column; gap: 8px; }
   .gcc-zone { display: flex; align-items: center; gap: 8px; border-radius: 8px; padding: 6px 8px; }
   .gcc-zone-safe { border: 1px solid #bbf7d0; background: #f0fdf4; }
@@ -420,6 +432,7 @@ const PANEL_STYLES = `
 export class ChatListPanel {
   private readonly host: HTMLDivElement;
   private readonly drawer: HTMLDivElement;
+  private readonly titleEl: HTMLHeadingElement;
   private readonly countBadge: HTMLSpanElement;
   private readonly accountBadge: HTMLSpanElement;
   private readonly progressTrack: HTMLDivElement;
@@ -430,10 +443,13 @@ export class ChatListPanel {
   private readonly resumeBtn: HTMLButtonElement;
   private readonly searchInput: HTMLInputElement;
   private readonly regexCheckbox: HTMLInputElement;
+  private readonly regexText: Text;
   private readonly protectPinnedCheckbox: HTMLInputElement;
+  private readonly pinText: Text;
   private readonly errorBox: HTMLDivElement;
   private readonly syncBanner: HTMLDivElement;
   private readonly syncText: HTMLSpanElement;
+  private readonly syncRefreshBtn: HTMLButtonElement;
   private readonly retryBtn: HTMLButtonElement;
   private readonly resumeDeleteBtn: HTMLButtonElement;
   private readonly listEl: HTMLUListElement;
@@ -443,17 +459,36 @@ export class ChatListPanel {
   private readonly deleteBtn: HTMLButtonElement;
   private readonly floatBtn: HTMLButtonElement;
   private readonly timeSelect: HTMLSelectElement;
+  private readonly timeLabelEl: HTMLSpanElement;
   private readonly customRangeWrap: HTMLDivElement;
   private readonly customAfterInput: HTMLInputElement;
   private readonly customBeforeInput: HTMLInputElement;
+  private readonly sortLabelEl: HTMLSpanElement;
   private readonly sortBtn: HTMLButtonElement;
+  private readonly chipLabelEl: HTMLSpanElement;
   private readonly chipSelect: HTMLSelectElement;
   private readonly capsule: HTMLDivElement;
   private readonly capsuleText: HTMLSpanElement;
   private readonly capsuleStopBtn: HTMLButtonElement;
+  private readonly settingsBtn: HTMLButtonElement;
+  private readonly closeBtn: HTMLButtonElement;
+  private readonly safeLabelEl: HTMLSpanElement;
+  private readonly dangerLabelEl: HTMLSpanElement;
+  private readonly dangerHintEl: HTMLSpanElement;
   private readonly callbacks: PanelCallbacks;
   private readonly confirmModal: ConfirmModal;
   private readonly settingsDrawer: SettingsDrawer;
+  private readonly localeAppliers: Array<() => void> = [];
+  private readonly timeOptionDefs: Array<{
+    value: TimePreset;
+    key: I18nKey;
+    opt: HTMLOptionElement;
+  }> = [];
+  private readonly chipOptionDefs: Array<{
+    value: QuickChip;
+    key: I18nKey;
+    opt: HTMLOptionElement;
+  }> = [];
 
   private locale: Locale;
   private visible = false;
@@ -461,6 +496,13 @@ export class ChatListPanel {
   private selectedCount = 0;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
   private sortOrder: SortOrder = 'newest';
+  private status: I18nStatus = { key: 'status.waiting' };
+  private lastRetryCount = 0;
+  private lastResumeDeleteCount = 0;
+  private lastCapsule = { visible: false, completed: 0, total: 0, failed: 0 };
+  private lastRenderParams: RenderWindowParams | null = null;
+  private lastError: { message: string; showDiagnostics: boolean } | null = null;
+  private lastSyncMessage: string | null = null;
 
   constructor(callbacks: PanelCallbacks, initialLocale: Locale) {
     this.callbacks = callbacks;
@@ -488,39 +530,37 @@ export class ChatListPanel {
     header.className = 'gcc-header';
     const titleWrap = document.createElement('div');
     titleWrap.className = 'gcc-title-wrap';
-    const titleEl = document.createElement('h2');
-    titleEl.className = 'gcc-title';
-    titleEl.textContent = t(this.locale, 'panel.title');
+    this.titleEl = document.createElement('h2');
+    this.titleEl.className = 'gcc-title';
+    this.bindText(this.titleEl, 'panel.title');
     this.countBadge = document.createElement('span');
     this.countBadge.className = 'gcc-badge';
     this.countBadge.textContent = '0';
     this.accountBadge = document.createElement('span');
-    this.accountBadge.className = 'gcc-header-account hidden';
-    titleWrap.append(titleEl, this.countBadge, this.accountBadge);
+    this.accountBadge.className = 'gcc-header-account';
+    titleWrap.append(this.titleEl, this.countBadge, this.accountBadge);
 
     const actions = document.createElement('div');
     actions.className = 'gcc-actions';
 
-    this.reloadBtn = this.makeBtn(t(this.locale, 'action.reload'), 'gcc-btn', () =>
-      callbacks.onReload(),
-    );
-    this.stopBtn = this.makeBtn(t(this.locale, 'action.stop'), 'gcc-btn gcc-btn-danger-soft', () =>
+    this.reloadBtn = this.makeBtnKey('action.reload', 'gcc-btn', () => callbacks.onReload());
+    this.stopBtn = this.makeBtnKey('action.stop', 'gcc-btn gcc-btn-danger-soft', () =>
       callbacks.onStopTask(),
     );
     this.stopBtn.style.display = 'none';
 
-    this.minimizeBtn = this.makeBtn(t(this.locale, 'progress.minimize'), 'gcc-btn', () =>
+    this.minimizeBtn = this.makeBtnKey('progress.minimize', 'gcc-btn', () =>
       callbacks.onMinimizeTask(),
     );
     this.minimizeBtn.style.display = 'none';
 
-    const settingsBtn = this.makeBtn('⚙', 'gcc-btn', () => this.openSettings());
-    settingsBtn.title = t(this.locale, 'panel.settingsTitle');
+    this.settingsBtn = this.makeBtn('⚙', 'gcc-btn', () => this.openSettings());
+    this.bindTitle(this.settingsBtn, 'panel.settingsTitle');
 
-    const closeBtn = this.makeBtn('×', 'gcc-btn gcc-btn-close', () => callbacks.onClose());
-    closeBtn.title = t(this.locale, 'panel.closeTitle');
+    this.closeBtn = this.makeBtn('×', 'gcc-btn gcc-btn-close', () => callbacks.onClose());
+    this.bindTitle(this.closeBtn, 'panel.closeTitle');
 
-    actions.append(this.reloadBtn, this.stopBtn, this.minimizeBtn, settingsBtn, closeBtn);
+    actions.append(this.reloadBtn, this.stopBtn, this.minimizeBtn, this.settingsBtn, this.closeBtn);
     header.append(titleWrap, actions);
 
     // Progress bar
@@ -540,7 +580,7 @@ export class ChatListPanel {
     this.searchInput = document.createElement('input');
     this.searchInput.type = 'search';
     this.searchInput.className = 'gcc-input';
-    this.searchInput.placeholder = t(this.locale, 'search.placeholder');
+    this.bindPlaceholder(this.searchInput, 'search.placeholder');
     this.searchInput.addEventListener('input', () => {
       if (this.searchTimer) {
         clearTimeout(this.searchTimer);
@@ -557,16 +597,18 @@ export class ChatListPanel {
     this.regexCheckbox.addEventListener('change', () =>
       callbacks.onRegexToggle(this.regexCheckbox.checked),
     );
-    regexLabel.append(this.regexCheckbox, document.createTextNode(t(this.locale, 'filter.regex')));
+    this.regexText = document.createTextNode('');
+    this.bindText(this.regexText, 'filter.regex');
+    regexLabel.append(this.regexCheckbox, this.regexText);
     searchRow.append(this.searchInput, regexLabel);
 
     // Filter bar (time presets, custom range, sort, quick chip)
     const filterRow = document.createElement('div');
     filterRow.className = 'gcc-filter-row';
 
-    const timeLabel = document.createElement('span');
-    timeLabel.className = 'gcc-filter-label';
-    timeLabel.textContent = t(this.locale, 'filter.timeLabel');
+    this.timeLabelEl = document.createElement('span');
+    this.timeLabelEl.className = 'gcc-filter-label';
+    this.bindText(this.timeLabelEl, 'filter.timeLabel');
 
     this.timeSelect = document.createElement('select');
     this.timeSelect.className = 'gcc-filter-select';
@@ -580,8 +622,13 @@ export class ChatListPanel {
     for (const [value, key] of timeOptions) {
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = t(this.locale, key);
       this.timeSelect.appendChild(opt);
+      this.timeOptionDefs.push({ value, key, opt });
+      const apply = (): void => {
+        opt.textContent = t(this.locale, key);
+      };
+      apply();
+      this.localeAppliers.push(apply);
     }
     this.timeSelect.addEventListener('change', () => {
       const preset = this.timeSelect.value as TimePreset;
@@ -594,11 +641,11 @@ export class ChatListPanel {
     this.customAfterInput = document.createElement('input');
     this.customAfterInput.type = 'date';
     this.customAfterInput.className = 'gcc-date-input';
-    this.customAfterInput.title = t(this.locale, 'filter.customAfter');
+    this.bindTitle(this.customAfterInput, 'filter.customAfter');
     this.customBeforeInput = document.createElement('input');
     this.customBeforeInput.type = 'date';
     this.customBeforeInput.className = 'gcc-date-input';
-    this.customBeforeInput.title = t(this.locale, 'filter.customBefore');
+    this.bindTitle(this.customBeforeInput, 'filter.customBefore');
     const emitCustomRange = (): void => {
       callbacks.onCustomRangeChange(
         this.dateInputToMs(this.customAfterInput, true),
@@ -609,21 +656,19 @@ export class ChatListPanel {
     this.customBeforeInput.addEventListener('change', emitCustomRange);
     this.customRangeWrap.append(this.customAfterInput, this.customBeforeInput);
 
-    const sortLabel = document.createElement('span');
-    sortLabel.className = 'gcc-filter-label';
-    sortLabel.textContent = t(this.locale, 'filter.sortLabel');
-    this.sortBtn = this.makeBtn(t(this.locale, 'filter.sortNewest'), 'gcc-btn', () => {
+    this.sortLabelEl = document.createElement('span');
+    this.sortLabelEl.className = 'gcc-filter-label';
+    this.bindText(this.sortLabelEl, 'filter.sortLabel');
+    this.sortBtn = this.makeBtn('', 'gcc-btn', () => {
       this.sortOrder = this.sortOrder === 'newest' ? 'oldest' : 'newest';
-      this.sortBtn.textContent = t(
-        this.locale,
-        this.sortOrder === 'newest' ? 'filter.sortNewest' : 'filter.sortOldest',
-      );
+      this.applySortBtn();
       callbacks.onSortOrderChange(this.sortOrder);
     });
+    this.localeAppliers.push(() => this.applySortBtn());
 
-    const chipLabel = document.createElement('span');
-    chipLabel.className = 'gcc-filter-label';
-    chipLabel.textContent = t(this.locale, 'filter.chipLabel');
+    this.chipLabelEl = document.createElement('span');
+    this.chipLabelEl.className = 'gcc-filter-label';
+    this.bindText(this.chipLabelEl, 'filter.chipLabel');
     this.chipSelect = document.createElement('select');
     this.chipSelect.className = 'gcc-filter-select';
     const chipOptions: Array<[QuickChip, I18nKey]> = [
@@ -633,20 +678,25 @@ export class ChatListPanel {
     for (const [value, key] of chipOptions) {
       const opt = document.createElement('option');
       opt.value = value;
-      opt.textContent = t(this.locale, key);
       this.chipSelect.appendChild(opt);
+      this.chipOptionDefs.push({ value, key, opt });
+      const apply = (): void => {
+        opt.textContent = t(this.locale, key);
+      };
+      apply();
+      this.localeAppliers.push(apply);
     }
     this.chipSelect.addEventListener('change', () =>
       callbacks.onChipChange(this.chipSelect.value as QuickChip),
     );
 
     filterRow.append(
-      timeLabel,
+      this.timeLabelEl,
       this.timeSelect,
       this.customRangeWrap,
-      sortLabel,
+      this.sortLabelEl,
       this.sortBtn,
-      chipLabel,
+      this.chipLabelEl,
       this.chipSelect,
     );
 
@@ -656,14 +706,10 @@ export class ChatListPanel {
     const selBtns = document.createElement('div');
     selBtns.className = 'gcc-sel-btns';
     selBtns.append(
-      this.makeBtn(t(this.locale, 'select.all'), 'gcc-btn', () => callbacks.onSelectAll()),
-      this.makeBtn(t(this.locale, 'select.allUnpinned'), 'gcc-btn', () =>
-        callbacks.onSelectAllUnpinned(),
-      ),
-      this.makeBtn(t(this.locale, 'select.invert'), 'gcc-btn', () =>
-        callbacks.onInvertSelection(),
-      ),
-      this.makeBtn(t(this.locale, 'select.clear'), 'gcc-btn', () => callbacks.onClearSelection()),
+      this.makeBtnKey('select.all', 'gcc-btn', () => callbacks.onSelectAll()),
+      this.makeBtnKey('select.allUnpinned', 'gcc-btn', () => callbacks.onSelectAllUnpinned()),
+      this.makeBtnKey('select.invert', 'gcc-btn', () => callbacks.onInvertSelection()),
+      this.makeBtnKey('select.clear', 'gcc-btn', () => callbacks.onClearSelection()),
     );
 
     const pinLabel = document.createElement('label');
@@ -674,34 +720,37 @@ export class ChatListPanel {
     this.protectPinnedCheckbox.addEventListener('change', () =>
       callbacks.onProtectPinnedToggle(this.protectPinnedCheckbox.checked),
     );
-    pinLabel.append(
-      this.protectPinnedCheckbox,
-      document.createTextNode(t(this.locale, 'filter.protectPinned')),
-    );
+    this.pinText = document.createTextNode('');
+    this.bindText(this.pinText, 'filter.protectPinned');
+    pinLabel.append(this.protectPinnedCheckbox, this.pinText);
 
     selRow.append(selBtns, pinLabel);
     toolbar.append(searchRow, filterRow, selRow);
 
-    // Status bar
+    // Status bar (top): load status + retry / resume-load / resume-delete entries
     const statusBar = document.createElement('div');
     statusBar.className = 'gcc-status-bar';
     this.statusText = document.createElement('span');
-    this.statusText.textContent = t(this.locale, 'status.waiting');
-    this.retryBtn = this.makeBtn(
-      t(this.locale, 'action.retryFailed'),
-      'gcc-btn gcc-btn-danger-soft',
-      () => callbacks.onRetryFailed(),
+    this.applyStatus();
+
+    this.retryBtn = this.makeBtn('', 'gcc-btn gcc-btn-danger-soft', () =>
+      callbacks.onRetryFailed(),
     );
     this.retryBtn.style.display = 'none';
 
-    this.resumeBtn = this.makeBtn(t(this.locale, 'action.resume'), 'gcc-btn gcc-btn-primary', () =>
+    this.resumeBtn = this.makeBtnKey('action.resume', 'gcc-btn gcc-btn-primary', () =>
       callbacks.onResumeLoad(),
     );
     this.resumeBtn.style.display = 'none';
 
+    this.resumeDeleteBtn = this.makeBtn('', 'gcc-btn gcc-btn-primary', () =>
+      callbacks.onResumeDelete(),
+    );
+    this.resumeDeleteBtn.style.display = 'none';
+
     const statusActions = document.createElement('div');
     statusActions.className = 'gcc-sel-btns';
-    statusActions.append(this.retryBtn, this.resumeBtn);
+    statusActions.append(this.retryBtn, this.resumeBtn, this.resumeDeleteBtn);
     statusBar.append(this.statusText, statusActions);
 
     // Error & Sync banners
@@ -711,10 +760,10 @@ export class ChatListPanel {
     this.syncBanner = document.createElement('div');
     this.syncBanner.className = 'gcc-banner gcc-sync hidden';
     this.syncText = document.createElement('span');
-    const syncRefreshBtn = this.makeBtn(t(this.locale, 'banner.refresh'), 'gcc-btn', () =>
+    this.syncRefreshBtn = this.makeBtnKey('banner.refresh', 'gcc-btn', () =>
       callbacks.onRefreshSidebar(),
     );
-    this.syncBanner.append(this.syncText, syncRefreshBtn);
+    this.syncBanner.append(this.syncText, this.syncRefreshBtn);
 
     // Chat list
     this.listEl = document.createElement('ul');
@@ -728,54 +777,43 @@ export class ChatListPanel {
     footerHead.className = 'gcc-footer-head';
     this.selectedCountEl = document.createElement('span');
     this.selectedCountEl.className = 'gcc-footer-left';
-    this.selectedCountEl.textContent = t(this.locale, 'footer.selected', { count: 0 });
-
-    this.resumeDeleteBtn = this.makeBtn(
-      t(this.locale, 'banner.retryRemaining', { count: 0 }),
-      'gcc-btn gcc-btn-primary',
-      () => callbacks.onResumeDelete(),
-    );
-    this.resumeDeleteBtn.style.display = 'none';
-    footerHead.append(this.selectedCountEl, this.resumeDeleteBtn);
+    this.applySelectedCount();
+    footerHead.append(this.selectedCountEl);
 
     const zones = document.createElement('div');
     zones.className = 'gcc-zones';
 
     const safeZone = document.createElement('div');
     safeZone.className = 'gcc-zone gcc-zone-safe';
-    const safeLabel = document.createElement('span');
-    safeLabel.className = 'gcc-zone-label';
-    safeLabel.textContent = t(this.locale, 'zone.safe');
+    this.safeLabelEl = document.createElement('span');
+    this.safeLabelEl.className = 'gcc-zone-label';
+    this.bindText(this.safeLabelEl, 'zone.safe');
     const safeBtns = document.createElement('div');
     safeBtns.className = 'gcc-zone-btns';
-    this.exportBtn = this.makeBtn(t(this.locale, 'footer.exportOnly'), 'gcc-btn', () =>
+    this.exportBtn = this.makeBtnKey('footer.exportOnly', 'gcc-btn', () =>
       callbacks.onExportOnly(),
     );
-    this.exportDeleteBtn = this.makeBtn(
-      t(this.locale, 'footer.exportDelete'),
-      'gcc-btn gcc-btn-primary',
-      () => callbacks.onExportAndDelete(),
+    this.exportDeleteBtn = this.makeBtnKey('footer.exportDelete', 'gcc-btn gcc-btn-primary', () =>
+      callbacks.onExportAndDelete(),
     );
     safeBtns.append(this.exportBtn, this.exportDeleteBtn);
-    safeZone.append(safeLabel, safeBtns);
+    safeZone.append(this.safeLabelEl, safeBtns);
 
     const dangerZone = document.createElement('div');
     dangerZone.className = 'gcc-zone gcc-zone-danger';
-    const dangerLabel = document.createElement('span');
-    dangerLabel.className = 'gcc-zone-label';
-    dangerLabel.textContent = t(this.locale, 'zone.danger');
+    this.dangerLabelEl = document.createElement('span');
+    this.dangerLabelEl.className = 'gcc-zone-label';
+    this.bindText(this.dangerLabelEl, 'zone.danger');
     const dangerBtns = document.createElement('div');
     dangerBtns.className = 'gcc-zone-btns';
-    this.deleteBtn = this.makeBtn(
-      t(this.locale, 'footer.deleteDirect'),
-      'gcc-btn gcc-btn-danger',
-      () => callbacks.onDeleteSelected(),
+    this.deleteBtn = this.makeBtnKey('footer.deleteDirect', 'gcc-btn gcc-btn-danger', () =>
+      callbacks.onDeleteSelected(),
     );
-    const dangerHint = document.createElement('span');
-    dangerHint.className = 'gcc-zone-hint';
-    dangerHint.textContent = t(this.locale, 'zone.dangerHint');
-    dangerBtns.append(this.deleteBtn, dangerHint);
-    dangerZone.append(dangerLabel, dangerBtns);
+    this.dangerHintEl = document.createElement('span');
+    this.dangerHintEl.className = 'gcc-zone-hint';
+    this.bindText(this.dangerHintEl, 'zone.dangerHint');
+    dangerBtns.append(this.deleteBtn, this.dangerHintEl);
+    dangerZone.append(this.dangerLabelEl, dangerBtns);
 
     zones.append(safeZone, dangerZone);
     footer.append(footerHead, zones);
@@ -785,7 +823,7 @@ export class ChatListPanel {
     this.floatBtn.type = 'button';
     this.floatBtn.className = 'gcc-float-btn';
     this.floatBtn.textContent = '⚙';
-    this.floatBtn.setAttribute('aria-label', t(this.locale, 'panel.title'));
+    this.bindAriaLabel(this.floatBtn, 'panel.title');
     this.floatBtn.addEventListener('click', () => callbacks.onTogglePanel());
 
     // Progress capsule (page corner while task is minimized)
@@ -797,7 +835,7 @@ export class ChatListPanel {
     this.capsuleStopBtn = document.createElement('button');
     this.capsuleStopBtn.type = 'button';
     this.capsuleStopBtn.className = 'gcc-capsule-stop';
-    this.capsuleStopBtn.textContent = t(this.locale, 'action.stop');
+    this.bindText(this.capsuleStopBtn, 'action.stop');
     this.capsuleStopBtn.addEventListener('click', (event) => {
       event.stopPropagation();
       callbacks.onStopTask();
@@ -835,6 +873,8 @@ export class ChatListPanel {
       },
     });
 
+    this.applyAccountBadge();
+    this.applyCapsule();
     this.updateSelectionSummary(0, false);
   }
 
@@ -847,23 +887,7 @@ export class ChatListPanel {
       return;
     }
     this.locale = locale;
-    this.drawer.setAttribute('aria-label', t(locale, 'panel.title'));
-    this.reloadBtn.textContent = t(locale, 'action.reload');
-    this.stopBtn.textContent = t(locale, 'action.stop');
-    this.minimizeBtn.textContent = t(locale, 'progress.minimize');
-    this.resumeBtn.textContent = t(locale, 'action.resume');
-    this.retryBtn.textContent = t(locale, 'action.retryFailed');
-    this.searchInput.placeholder = t(locale, 'search.placeholder');
-    this.selectedCountEl.textContent = t(locale, 'footer.selected', { count: this.selectedCount });
-    this.exportBtn.textContent = t(locale, 'footer.exportOnly');
-    this.exportDeleteBtn.textContent = t(locale, 'footer.exportDelete');
-    this.deleteBtn.textContent = t(locale, 'footer.deleteDirect');
-    this.sortBtn.textContent = t(
-      locale,
-      this.sortOrder === 'newest' ? 'filter.sortNewest' : 'filter.sortOldest',
-    );
-    this.capsuleStopBtn.textContent = t(locale, 'action.stop');
-    this.floatBtn.setAttribute('aria-label', t(locale, 'panel.title'));
+    this.refreshLocale();
   }
 
   public isVisible(): boolean {
@@ -895,22 +919,15 @@ export class ChatListPanel {
 
   public setAccountPath(accountPath: string): void {
     this.accountPath = accountPath;
-    if (accountPath) {
-      this.accountBadge.textContent = accountPathLabel(
-        accountPath,
-        t(this.locale, 'confirm.accountDefault'),
-      );
-      this.accountBadge.classList.remove('hidden');
-    } else {
-      this.accountBadge.classList.add('hidden');
-    }
+    this.applyAccountBadge();
   }
 
-  public setBusy(busy: boolean, message: string): void {
+  public setBusy(busy: boolean, status: I18nStatus): void {
+    this.status = status;
     this.reloadBtn.disabled = busy;
     this.stopBtn.style.display = busy ? 'inline-block' : 'none';
     this.progressTrack.classList.toggle('active', busy);
-    this.statusText.textContent = message;
+    this.applyStatus();
   }
 
   public setMinimizeEnabled(visible: boolean): void {
@@ -918,24 +935,12 @@ export class ChatListPanel {
   }
 
   public setError(message: string | null, showDiagnostics = false): void {
-    this.errorBox.textContent = '';
-    if (!message) {
-      this.errorBox.classList.add('hidden');
-      return;
-    }
-    const text = document.createElement('span');
-    text.textContent = message;
-    this.errorBox.appendChild(text);
-    if (showDiagnostics) {
-      const btn = this.makeBtn(t(this.locale, 'err.openDiagnostics'), 'gcc-btn', () =>
-        this.callbacks.onOpenDiagnostics(),
-      );
-      this.errorBox.appendChild(btn);
-    }
-    this.errorBox.classList.remove('hidden');
+    this.lastError = message ? { message, showDiagnostics } : null;
+    this.renderErrorBox(message, showDiagnostics);
   }
 
   public setSyncBanner(message: string | null): void {
+    this.lastSyncMessage = message;
     if (!message) {
       this.syncText.textContent = '';
       this.syncBanner.classList.add('hidden');
@@ -946,12 +951,8 @@ export class ChatListPanel {
   }
 
   public setRetryFailedCount(count: number): void {
-    if (count > 0) {
-      this.retryBtn.textContent = t(this.locale, 'action.retryFailedCount', { count });
-      this.retryBtn.style.display = 'inline-block';
-    } else {
-      this.retryBtn.style.display = 'none';
-    }
+    this.lastRetryCount = count;
+    this.applyRetryBtn();
   }
 
   public setResumeLoad(visible: boolean): void {
@@ -959,40 +960,26 @@ export class ChatListPanel {
   }
 
   public setResumeDeleteCount(count: number): void {
-    if (count > 0) {
-      this.resumeDeleteBtn.textContent = t(this.locale, 'banner.retryRemaining', { count });
-      this.resumeDeleteBtn.style.display = 'inline-block';
-    } else {
-      this.resumeDeleteBtn.style.display = 'none';
-    }
+    this.lastResumeDeleteCount = count;
+    this.applyResumeDeleteBtn();
   }
 
-  public setCapsule(visible: boolean, completed: number, total: number): void {
-    this.capsuleText.textContent = t(this.locale, 'task.deleteProgress', {
-      ok: completed,
-      fail: Math.max(0, total - completed),
-      total,
-    });
-    this.capsule.classList.toggle('hidden', !visible);
+  public setCapsule(visible: boolean, completed: number, total: number, failed = 0): void {
+    this.lastCapsule = { visible, completed, total, failed };
+    this.applyCapsule();
   }
 
   public updateSelectionSummary(selectedCount: number, busy: boolean): void {
     this.selectedCount = selectedCount;
-    this.selectedCountEl.textContent = t(this.locale, 'footer.selected', { count: selectedCount });
+    this.applySelectedCount();
     const disabled = busy || selectedCount === 0;
     this.exportBtn.disabled = disabled;
     this.exportDeleteBtn.disabled = disabled;
     this.deleteBtn.disabled = disabled;
   }
 
-  public renderWindow(params: {
-    items: ChatItem[];
-    totalCount: number;
-    visibleCount: number;
-    hasMore: boolean;
-    isSelected: (chatId: string) => boolean;
-    isSelectable: (item: ChatItem) => boolean;
-  }): void {
+  public renderWindow(params: RenderWindowParams): void {
+    this.lastRenderParams = params;
     this.countBadge.textContent =
       params.visibleCount === params.totalCount
         ? `${params.totalCount}`
@@ -1065,21 +1052,149 @@ export class ChatListPanel {
     }
   }
 
+  /** Re-applies every localized string and the dynamic view after a locale change. */
+  private refreshLocale(): void {
+    this.drawer.setAttribute('aria-label', t(this.locale, 'panel.title'));
+    for (const apply of this.localeAppliers) {
+      apply();
+    }
+    this.applyAccountBadge();
+    this.applyStatus();
+    this.applyRetryBtn();
+    this.applyResumeDeleteBtn();
+    this.applySelectedCount();
+    this.applyCapsule();
+    if (this.lastError) {
+      this.renderErrorBox(this.lastError.message, this.lastError.showDiagnostics);
+    }
+    if (this.lastSyncMessage) {
+      this.syncText.textContent = this.lastSyncMessage;
+    }
+    if (this.lastRenderParams) {
+      this.renderWindow(this.lastRenderParams);
+    }
+  }
+
+  private applyAccountBadge(): void {
+    this.accountBadge.textContent = accountPathLabel(
+      this.accountPath,
+      t(this.locale, 'confirm.accountDefault'),
+    );
+    this.accountBadge.classList.remove('hidden');
+  }
+
+  private applyStatus(): void {
+    this.statusText.textContent = t(this.locale, this.status.key, this.status.params);
+  }
+
+  private applySortBtn(): void {
+    this.sortBtn.textContent = t(
+      this.locale,
+      this.sortOrder === 'newest' ? 'filter.sortNewest' : 'filter.sortOldest',
+    );
+  }
+
+  private applyRetryBtn(): void {
+    if (this.lastRetryCount > 0) {
+      this.retryBtn.textContent = t(this.locale, 'action.retryFailedCount', {
+        count: this.lastRetryCount,
+      });
+      this.retryBtn.style.display = 'inline-block';
+    } else {
+      this.retryBtn.style.display = 'none';
+    }
+  }
+
+  private applyResumeDeleteBtn(): void {
+    if (this.lastResumeDeleteCount > 0) {
+      this.resumeDeleteBtn.textContent = t(this.locale, 'banner.retryRemaining', {
+        count: this.lastResumeDeleteCount,
+      });
+      this.resumeDeleteBtn.style.display = 'inline-block';
+    } else {
+      this.resumeDeleteBtn.style.display = 'none';
+    }
+  }
+
+  private applySelectedCount(): void {
+    this.selectedCountEl.textContent = t(this.locale, 'footer.selected', {
+      count: this.selectedCount,
+    });
+  }
+
+  private applyCapsule(): void {
+    const c = this.lastCapsule;
+    this.capsuleText.textContent = t(this.locale, 'task.deleteProgress', {
+      ok: c.completed,
+      fail: c.failed,
+      total: c.total,
+    });
+    this.capsule.classList.toggle('hidden', !c.visible);
+  }
+
+  private renderErrorBox(message: string | null, showDiagnostics: boolean): void {
+    this.errorBox.textContent = '';
+    if (!message) {
+      this.errorBox.classList.add('hidden');
+      return;
+    }
+    const text = document.createElement('span');
+    text.textContent = message;
+    this.errorBox.appendChild(text);
+    if (showDiagnostics) {
+      const btn = this.makeBtn(t(this.locale, 'err.openDiagnostics'), 'gcc-btn', () =>
+        this.callbacks.onOpenDiagnostics(),
+      );
+      this.errorBox.appendChild(btn);
+    }
+    this.errorBox.classList.remove('hidden');
+  }
+
+  private bindText(
+    target: Element | Text,
+    key: I18nKey,
+    params?: () => I18nParams,
+  ): void {
+    const apply = (): void => {
+      target.textContent = t(this.locale, key, params ? params() : undefined);
+    };
+    apply();
+    this.localeAppliers.push(apply);
+  }
+
+  private bindTitle(el: HTMLElement, key: I18nKey): void {
+    const apply = (): void => {
+      el.title = t(this.locale, key);
+    };
+    apply();
+    this.localeAppliers.push(apply);
+  }
+
+  private bindPlaceholder(el: HTMLInputElement, key: I18nKey): void {
+    const apply = (): void => {
+      el.placeholder = t(this.locale, key);
+    };
+    apply();
+    this.localeAppliers.push(apply);
+  }
+
+  private bindAriaLabel(el: HTMLElement, key: I18nKey): void {
+    const apply = (): void => {
+      el.setAttribute('aria-label', t(this.locale, key));
+    };
+    apply();
+    this.localeAppliers.push(apply);
+  }
+
   private syncCustomRangeVisibility(): void {
     const isCustom = this.timeSelect.value === 'custom';
     this.customRangeWrap.classList.toggle('hidden', !isCustom);
   }
 
   private dateInputToMs(input: HTMLInputElement, isAfter: boolean): number | undefined {
-    if (!input.value) {
-      return undefined;
-    }
-    const ms = input.valueAsNumber;
-    if (Number.isNaN(ms)) {
-      return undefined;
-    }
-    // Inclusive bounds: start at day 00:00, end at day 23:59:59.999.
-    return isAfter ? ms : ms + 24 * 60 * 60 * 1000 - 1;
+    // Local-midnight parsing: `<input type="date">.valueAsNumber` is UTC based
+    // and shifts the range by the local UTC offset (8h in UTC+8).
+    return localDateInputToMs(input.value, !isAfter);
   }
 
   private createChatRow(
@@ -1139,6 +1254,19 @@ export class ChatListPanel {
     btn.type = 'button';
     btn.className = className;
     btn.textContent = text;
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+
+  private makeBtnKey(
+    key: I18nKey,
+    className: string,
+    onClick: () => void,
+  ): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = className;
+    this.bindText(btn, key);
     btn.addEventListener('click', onClick);
     return btn;
   }

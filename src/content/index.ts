@@ -17,7 +17,7 @@ import {
   type RpcIdConfig,
 } from '../shared/rpcConfig';
 import { RpcError, type ChatItem } from '../shared/types';
-import { detectInitialLocale, t } from '../ui/i18n';
+import { detectInitialLocale, t, type I18nKey, type I18nParams, type I18nStatus } from '../ui/i18n';
 import { ChatListPanel } from '../ui/panel';
 import { accountPathLabel } from '../ui/state';
 import {
@@ -36,8 +36,19 @@ let lastFailedDeleteItems: ChatItem[] = [];
 let resumeCursor: string | null = null;
 let currentAccountPath = '';
 let taskMinimized = false;
-let lastTaskProgress = { completed: 0, total: 0 };
+let lastTaskProgress = { completed: 0, total: 0, failed: 0 };
 let consecutiveHttp400 = 0;
+
+/** Error banner state kept as an i18n descriptor so it can be re-rendered on locale change. */
+interface ErrorBannerState {
+  key?: I18nKey;
+  params?: I18nParams;
+  raw?: string;
+  showDiagnostics: boolean;
+}
+
+let lastErrorState: ErrorBannerState | null = null;
+let lastSyncState: I18nStatus | null = null;
 
 // Locale + prefs state (persisted under gcc_v2_ namespace with try/catch).
 const safeStorage: Pick<Storage, 'getItem' | 'setItem'> = {
@@ -70,7 +81,12 @@ function applyLocale(next: Locale): void {
     return;
   }
   currentLocale = next;
-  panel?.setLocale(currentLocale);
+  if (!panel) {
+    return;
+  }
+  panel.setLocale(currentLocale);
+  renderErrorState();
+  renderSyncState();
 }
 
 function currentAccountLabel(): string {
@@ -90,6 +106,62 @@ function getShowFloatingButton(): boolean {
   return loadUserPrefs(safeStorage).showFloatingButton;
 }
 
+function setStatus(
+  ui: ChatListPanel,
+  busy: boolean,
+  key: I18nKey,
+  params?: I18nParams,
+): void {
+  ui.setBusy(busy, { key, params });
+}
+
+function errorStateText(state: ErrorBannerState): string {
+  return state.raw !== undefined
+    ? state.raw
+    : t(currentLocale, state.key ?? 'err.generic', state.params);
+}
+
+function setErrorState(ui: ChatListPanel, state: ErrorBannerState | null): void {
+  lastErrorState = state;
+  if (!state) {
+    ui.setError(null);
+    return;
+  }
+  ui.setError(errorStateText(state), state.showDiagnostics);
+}
+
+function renderErrorState(): void {
+  if (!panel) {
+    return;
+  }
+  if (!lastErrorState) {
+    panel.setError(null);
+    return;
+  }
+  panel.setError(errorStateText(lastErrorState), lastErrorState.showDiagnostics);
+}
+
+function clearError(ui: ChatListPanel | null): void {
+  lastErrorState = null;
+  ui?.setError(null);
+}
+
+function setSyncState(ui: ChatListPanel, state: I18nStatus | null): void {
+  lastSyncState = state;
+  ui.setSyncBanner(state ? t(currentLocale, state.key, state.params) : null);
+}
+
+function renderSyncState(): void {
+  if (!panel) {
+    return;
+  }
+  if (!lastSyncState) {
+    panel.setSyncBanner(null);
+    return;
+  }
+  panel.setSyncBanner(t(currentLocale, lastSyncState.key, lastSyncState.params));
+}
+
 function renderListView(): void {
   const ui = getOrCreatePanel();
   const win = store.getWindowSlice(0, windowLimit);
@@ -104,7 +176,11 @@ function renderListView(): void {
   ui.updateSelectionSummary(store.getSelectedCount(), activeAbortController !== null);
   const regexErr = store.getRegexError();
   if (regexErr) {
-    ui.setError(t(currentLocale, 'err.regex', { message: regexErr }));
+    setErrorState(ui, {
+      key: 'err.regex',
+      params: { message: regexErr },
+      showDiagnostics: false,
+    });
   }
 }
 
@@ -139,7 +215,7 @@ function getOrCreatePanel(): ChatListPanel {
         windowLimit = WINDOW_STEP;
         store.setQuery(query);
         if (!store.getRegexError()) {
-          panel?.setError(null);
+          clearError(panel);
         }
         renderListView();
       },
@@ -147,7 +223,7 @@ function getOrCreatePanel(): ChatListPanel {
         windowLimit = WINDOW_STEP;
         store.setUseRegex(useRegex);
         if (!store.getRegexError()) {
-          panel?.setError(null);
+          clearError(panel);
         }
         renderListView();
       },
@@ -296,29 +372,39 @@ function getOrCreatePanel(): ChatListPanel {
       onGetSavedLocale: () => savedLocale,
       onMinimizeTask: () => {
         taskMinimized = true;
-        panel?.setCapsule(true, lastTaskProgress.completed, lastTaskProgress.total);
+        panel?.setCapsule(
+          true,
+          lastTaskProgress.completed,
+          lastTaskProgress.total,
+          lastTaskProgress.failed,
+        );
         panel?.hide();
       },
       onExpandTask: () => {
         taskMinimized = false;
-        panel?.setCapsule(false, 0, 0);
+        panel?.setCapsule(false, 0, 0, 0);
         panel?.show();
       },
       onOpenDiagnostics: () => {
         panel?.openSettings(true);
       },
-      onCopyFilter: async () => {
-        await copyText(BATCHEXECUTE_DEVTOOLS_FILTER);
-      },
+      onCopyFilter: async () => copyText(BATCHEXECUTE_DEVTOOLS_FILTER),
       onTestConnectivity: async () => {
-        const cfg = getRpcConfig();
-        const res = await probeListConnectivity(callGeminiRpc, cfg.listChats);
-        if (res.ok) {
-          return t(currentLocale, 'settings.testOk', { count: res.itemCount });
+        try {
+          const cfg = getRpcConfig();
+          const res = await probeListConnectivity(callGeminiRpc, cfg.listChats);
+          if (res.ok) {
+            return t(currentLocale, 'settings.testOk', { count: res.itemCount });
+          }
+          return t(currentLocale, 'settings.testFail', {
+            message: res.errorMessage ?? res.errorCode ?? 'unknown',
+          });
+        } catch (err) {
+          // Never leave the "Testing..." button stuck if the probe throws
+          // (e.g. an invalid rpcId rejected before any request is sent).
+          const msg = err instanceof Error ? err.message : String(err);
+          return t(currentLocale, 'settings.testFail', { message: msg });
         }
-        return t(currentLocale, 'settings.testFail', {
-          message: res.errorMessage ?? res.errorCode ?? 'unknown',
-        });
       },
     },
     currentLocale,
@@ -359,13 +445,13 @@ async function startLoadingChats(resume = false): Promise<void> {
     resumeCursor = null;
   }
 
-  ui.setError(null);
-  ui.setSyncBanner(null);
+  setErrorState(ui, null);
+  setSyncState(ui, null);
   ui.setRetryFailedCount(0);
   ui.setResumeLoad(false);
   ui.setMinimizeEnabled(false);
   renderListView();
-  ui.setBusy(true, t(currentLocale, 'status.connecting'));
+  setStatus(ui, true, 'status.connecting');
 
   try {
     const handshake = await ensureMainWorldReady();
@@ -382,7 +468,7 @@ async function startLoadingChats(resume = false): Promise<void> {
       throw new RpcError('MISSING_CREDENTIALS', t(currentLocale, 'err.credentials'));
     }
 
-    ui.setBusy(true, t(currentLocale, 'status.fetching'));
+    setStatus(ui, true, 'status.fetching');
     const cfg = getRpcConfig();
     let accumulated: ChatItem[] = baseItems.slice();
 
@@ -403,10 +489,7 @@ async function startLoadingChats(resume = false): Promise<void> {
           store.setItems(accumulated);
           renderListView();
         }
-        ui.setBusy(
-          true,
-          t(currentLocale, 'status.loading', { loaded: loadedCount, page: pageCount }),
-        );
+        setStatus(ui, true, 'status.loading', { loaded: loadedCount, page: pageCount });
       },
     });
 
@@ -420,26 +503,26 @@ async function startLoadingChats(resume = false): Promise<void> {
 
     if (result.loadEndReason === 'error') {
       handleError(ui, result.error);
-      ui.setBusy(false, t(currentLocale, 'status.loadError'));
+      setStatus(ui, false, 'status.loadError');
       ui.setResumeLoad(false);
       return;
     }
 
     if (result.loadEndReason === 'exhausted') {
       hasLoadedOnce = true;
-      ui.setBusy(false, t(currentLocale, 'status.loadedAll', { count: finalItems.length }));
+      setStatus(ui, false, 'status.loadedAll', { count: finalItems.length });
       ui.setResumeLoad(false);
     } else if (result.loadEndReason === 'max_pages_reached') {
       hasLoadedOnce = true;
-      ui.setBusy(false, t(currentLocale, 'status.maxPages', { count: finalItems.length }));
+      setStatus(ui, false, 'status.maxPages', { count: finalItems.length });
       ui.setResumeLoad(result.nextCursor !== null);
     } else if (result.loadEndReason === 'cursor_loop') {
       hasLoadedOnce = true;
-      ui.setBusy(false, t(currentLocale, 'status.cursorLoop', { count: finalItems.length }));
+      setStatus(ui, false, 'status.cursorLoop', { count: finalItems.length });
       ui.setResumeLoad(false);
     } else {
       // aborted
-      ui.setBusy(false, t(currentLocale, 'status.abortedLoad', { count: finalItems.length }));
+      setStatus(ui, false, 'status.abortedLoad', { count: finalItems.length });
       ui.setResumeLoad(result.nextCursor !== null);
     }
   } catch (err) {
@@ -447,7 +530,7 @@ async function startLoadingChats(resume = false): Promise<void> {
       return;
     }
     handleError(ui, err);
-    ui.setBusy(false, t(currentLocale, 'status.loadInterrupted'));
+    setStatus(ui, false, 'status.loadInterrupted');
     ui.setResumeLoad(false);
   } finally {
     if (activeAbortController === controller) {
@@ -467,13 +550,13 @@ async function startDeleteBatch(items: ChatItem[]): Promise<void> {
   const requestedIds = items.map((i) => i.chatId);
   lastFailedDeleteItems = [];
   taskMinimized = false;
-  lastTaskProgress = { completed: 0, total: items.length };
-  ui.setError(null);
+  lastTaskProgress = { completed: 0, total: items.length, failed: 0 };
+  setErrorState(ui, null);
   ui.setRetryFailedCount(0);
   ui.setResumeDeleteCount(0);
-  ui.setCapsule(false, 0, 0);
+  ui.setCapsule(false, 0, 0, 0);
   ui.setMinimizeEnabled(true);
-  ui.setBusy(true, t(currentLocale, 'task.deletePreparing', { count: items.length }));
+  setStatus(ui, true, 'task.deletePreparing', { count: items.length });
   ui.updateSelectionSummary(store.getSelectedCount(), true);
 
   try {
@@ -487,18 +570,15 @@ async function startDeleteBatch(items: ChatItem[]): Promise<void> {
         if (isStale()) {
           return;
         }
-        lastTaskProgress = { completed: p.completed, total: p.total };
+        lastTaskProgress = { completed: p.completed, total: p.total, failed: p.failed };
         if (taskMinimized) {
-          ui.setCapsule(true, p.completed, p.total);
+          ui.setCapsule(true, p.completed, p.total, p.failed);
         } else {
-          ui.setBusy(
-            true,
-            t(currentLocale, 'task.deleteProgress', {
-              ok: p.completed,
-              fail: p.failed,
-              total: p.total,
-            }),
-          );
+          setStatus(ui, true, 'task.deleteProgress', {
+            ok: p.completed,
+            fail: p.failed,
+            total: p.total,
+          });
         }
       },
     });
@@ -512,8 +592,8 @@ async function startDeleteBatch(items: ChatItem[]): Promise<void> {
   } catch (err) {
     if (!isStale()) {
       handleError(ui, err);
-      ui.setBusy(false, t(currentLocale, 'status.loadInterrupted'));
-      ui.setCapsule(false, 0, 0);
+      setStatus(ui, false, 'status.loadInterrupted');
+      ui.setCapsule(false, 0, 0, 0);
       taskMinimized = false;
     }
   } finally {
@@ -532,8 +612,8 @@ async function startExportOnly(items: ChatItem[]): Promise<void> {
   activeAbortController = controller;
   const isStale = (): boolean => activeAbortController !== controller;
 
-  ui.setError(null);
-  ui.setBusy(true, `正在限流导出 ${items.length} 条对话为 Markdown ZIP（按 Esc 中止）...`);
+  setErrorState(ui, null);
+  setStatus(ui, true, 'task.exportPreparing', { count: items.length });
   ui.updateSelectionSummary(store.getSelectedCount(), true);
 
   try {
@@ -545,10 +625,11 @@ async function startExportOnly(items: ChatItem[]): Promise<void> {
       signal: controller.signal,
       onProgress: (p) => {
         if (!isStale()) {
-          ui.setBusy(
-            true,
-            `正在导出：已完成 ${p.completed} / 失败 ${p.failed} / 共 ${p.total}（按 Esc 中止）`,
-          );
+          setStatus(ui, true, 'task.exportProgress', {
+            completed: p.completed,
+            failed: p.failed,
+            total: p.total,
+          });
         }
       },
     });
@@ -563,17 +644,24 @@ async function startExportOnly(items: ChatItem[]): Promise<void> {
     }
 
     if (res.aborted) {
-      ui.setBusy(false, `导出已中止（已打包 ${res.fileCount} 条）`);
+      setStatus(ui, false, 'task.exportAborted', { count: res.fileCount });
     } else if (res.failed.length > 0) {
-      ui.setError(`有 ${res.failed.length} 条对话导出失败，其余 ${res.fileCount} 条已打包下载。`);
-      ui.setBusy(false, `导出部分完成：成功 ${res.fileCount} / 失败 ${res.failed.length}`);
+      setErrorState(ui, {
+        key: 'task.exportPartialFail',
+        params: { count: res.failed.length, ok: res.fileCount },
+        showDiagnostics: false,
+      });
+      setStatus(ui, false, 'task.exportPartialDone', {
+        ok: res.fileCount,
+        fail: res.failed.length,
+      });
     } else {
-      ui.setBusy(false, `导出完成：共 ${res.fileCount} 条 Markdown 已打包下载`);
+      setStatus(ui, false, 'task.exportDone', { count: res.fileCount });
     }
   } catch (err) {
     if (!isStale()) {
       handleError(ui, err);
-      ui.setBusy(false, '导出中断');
+      setStatus(ui, false, 'task.exportInterrupted');
     }
   } finally {
     if (activeAbortController === controller) {
@@ -593,13 +681,13 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
   const requestedIds = items.map((i) => i.chatId);
   lastFailedDeleteItems = [];
   taskMinimized = false;
-  lastTaskProgress = { completed: 0, total: items.length };
-  ui.setError(null);
+  lastTaskProgress = { completed: 0, total: items.length, failed: 0 };
+  setErrorState(ui, null);
   ui.setRetryFailedCount(0);
   ui.setResumeDeleteCount(0);
-  ui.setCapsule(false, 0, 0);
+  ui.setCapsule(false, 0, 0, 0);
   ui.setMinimizeEnabled(true);
-  ui.setBusy(true, `阶段 1/2：正在导出 ${items.length} 条对话（失败将自动阻断删除）...`);
+  setStatus(ui, true, 'task.exportDeletePreparing', { count: items.length });
   ui.updateSelectionSummary(store.getSelectedCount(), true);
 
   try {
@@ -614,7 +702,11 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
       signal: controller.signal,
       onExportProgress: (p) => {
         if (!isStale()) {
-          ui.setBusy(true, `阶段 1/2 导出中：${p.completed}/${p.total}（失败 ${p.failed}）`);
+          setStatus(ui, true, 'task.exportStageProgress', {
+            completed: p.completed,
+            total: p.total,
+            failed: p.failed,
+          });
         }
       },
       onZipReady: (zipBytes, filename) => {
@@ -622,11 +714,15 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
       },
       onDeleteProgress: (p) => {
         if (!isStale()) {
-          lastTaskProgress = { completed: p.completed, total: p.total };
+          lastTaskProgress = { completed: p.completed, total: p.total, failed: p.failed };
           if (taskMinimized) {
-            ui.setCapsule(true, p.completed, p.total);
+            ui.setCapsule(true, p.completed, p.total, p.failed);
           } else {
-            ui.setBusy(true, `阶段 2/2 删除中：成功 ${p.completed}/${p.total}（失败 ${p.failed}）`);
+            setStatus(ui, true, 'task.exportDeleteDeleting', {
+              completed: p.completed,
+              total: p.total,
+              failed: p.failed,
+            });
           }
         }
       },
@@ -637,13 +733,17 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
     }
 
     if (res.blockedDeletionDueToExportFailure) {
-      ui.setError(
-        res.exportResult.aborted
-          ? '导出阶段已被用户中止，已自动阻断删除操作（零条对话被删）。'
-          : `导出阶段有 ${res.exportResult.failed.length} 条失败，已自动阻断删除操作以防数据丢失。`,
-      );
-      ui.setBusy(false, '已阻断删除（导出未全部成功）');
-      ui.setCapsule(false, 0, 0);
+      if (res.exportResult.aborted) {
+        setErrorState(ui, { key: 'err.exportBlockedAborted', showDiagnostics: false });
+      } else {
+        setErrorState(ui, {
+          key: 'err.exportBlockedFailed',
+          params: { count: res.exportResult.failed.length },
+          showDiagnostics: false,
+        });
+      }
+      setStatus(ui, false, 'status.deleteBlocked');
+      ui.setCapsule(false, 0, 0, 0);
       taskMinimized = false;
       return;
     }
@@ -661,8 +761,8 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
   } catch (err) {
     if (!isStale()) {
       handleError(ui, err);
-      ui.setBusy(false, '导出并删除中断');
-      ui.setCapsule(false, 0, 0);
+      setStatus(ui, false, 'task.exportDeleteInterrupted');
+      ui.setCapsule(false, 0, 0, 0);
       taskMinimized = false;
     }
   } finally {
@@ -689,13 +789,15 @@ function applyDeleteOutcome(
   ui.setResumeDeleteCount(remainingIds.length);
 
   taskMinimized = false;
-  ui.setCapsule(false, 0, 0);
+  ui.setCapsule(false, 0, 0, 0);
 
   if (failedEntries.length > 0) {
     const firstErr = failedEntries[0].error.message;
-    ui.setError(
-      t(currentLocale, 'task.deleteFailed', { count: failedEntries.length, message: firstErr }),
-    );
+    setErrorState(ui, {
+      key: 'task.deleteFailed',
+      params: { count: failedEntries.length, message: firstErr },
+      showDiagnostics: false,
+    });
   }
 
   if (succeededItems.length > 0) {
@@ -703,24 +805,17 @@ function applyDeleteOutcome(
     const deletedCurrent = succeededItems.some((item) =>
       currentPath.includes(item.chatId.replace(/^c_/, '')),
     );
-    ui.setSyncBanner(
-      deletedCurrent
-        ? t(currentLocale, 'banner.syncDeletedCurrent', { count: succeededItems.length })
-        : t(currentLocale, 'banner.syncDeleted', { count: succeededItems.length }),
-    );
+    setSyncState(ui, {
+      key: deletedCurrent ? 'banner.syncDeletedCurrent' : 'banner.syncDeleted',
+      params: { count: succeededItems.length },
+    });
   }
 
-  const prefix = aborted
-    ? t(currentLocale, 'task.deleteAborted')
-    : t(currentLocale, 'task.deleteDone');
-  ui.setBusy(
-    false,
-    t(currentLocale, 'task.deleteResult', {
-      prefix,
-      ok: succeededItems.length,
-      fail: failedEntries.length,
-    }),
-  );
+  setStatus(ui, false, 'task.deleteResult', {
+    prefix: t(currentLocale, aborted ? 'task.deleteAborted' : 'task.deleteDone'),
+    ok: succeededItems.length,
+    fail: failedEntries.length,
+  });
 }
 
 function handleError(ui: ChatListPanel, err: unknown): void {
@@ -729,18 +824,18 @@ function handleError(ui: ChatListPanel, err: unknown): void {
   consecutiveHttp400 = isHttp400 ? consecutiveHttp400 + 1 : 0;
   const showDiagnostics = isParse || consecutiveHttp400 >= 2;
 
-  let message: string;
+  let state: ErrorBannerState;
   if (isContextInvalidatedError(err)) {
-    message = t(currentLocale, 'err.invalidated');
+    state = { key: 'err.invalidated', showDiagnostics };
   } else if (err instanceof RpcError && err.code === 'MISSING_CREDENTIALS') {
-    message = t(currentLocale, 'err.credentials');
+    state = { key: 'err.credentials', showDiagnostics };
   } else if (err instanceof RpcError) {
-    message = err.message;
+    state = { raw: err.message, showDiagnostics };
   } else {
     const msg = err instanceof Error ? err.message : String(err);
-    message = t(currentLocale, 'err.generic', { message: msg });
+    state = { key: 'err.generic', params: { message: msg }, showDiagnostics };
   }
-  ui.setError(message, showDiagnostics);
+  setErrorState(ui, state);
 }
 
 function handleTogglePanel(): void {
@@ -808,11 +903,15 @@ function isNativeEditable(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-async function copyText(text: string): Promise<void> {
+/**
+ * Copies text and resolves to `true` only when a copy path actually
+ * succeeded, so callers can show accurate feedback.
+ */
+async function copyText(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
-      return;
+      return true;
     } catch {
       // Fall through to the legacy path below.
     }
@@ -824,12 +923,14 @@ async function copyText(text: string): Promise<void> {
   ta.style.opacity = '0';
   document.body.appendChild(ta);
   ta.select();
+  let ok = false;
   try {
-    document.execCommand('copy');
+    ok = document.execCommand('copy');
   } catch {
-    // Best-effort only.
+    ok = false;
   }
   document.body.removeChild(ta);
+  return ok;
 }
 
 function registerRuntimeListener(): void {

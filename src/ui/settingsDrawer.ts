@@ -1,5 +1,10 @@
 import type { Locale } from '../shared/prefs';
 import type { RpcIdConfig } from '../shared/rpcConfig';
+import {
+  activeElementInRoot,
+  deepActiveElement,
+  focusTrapRedirect,
+} from './focusTrap';
 import { t } from './i18n';
 
 export interface SettingsDrawerCallbacks {
@@ -10,7 +15,7 @@ export interface SettingsDrawerCallbacks {
   onToggleFloatingButton: (show: boolean) => void;
   onSaveRpcConfig: (cfg: Partial<RpcIdConfig>) => RpcIdConfig;
   onGetRpcConfig: () => RpcIdConfig;
-  onCopyFilter: () => Promise<void>;
+  onCopyFilter: () => Promise<boolean>;
   onTestConnectivity: () => Promise<string>;
   onClose: () => void;
 }
@@ -54,8 +59,10 @@ export class SettingsDrawer {
 
   public open(expandAdvanced = false): void {
     this.openFlag = true;
-    this.previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const rootNode = this.root.getRootNode();
+    this.previouslyFocused = deepActiveElement(
+      rootNode instanceof ShadowRoot || rootNode instanceof Document ? rootNode : document,
+    );
     this.render(expandAdvanced);
     this.root.classList.remove('hidden');
     document.addEventListener('keydown', this.handleKeydown, true);
@@ -143,22 +150,38 @@ export class SettingsDrawer {
     advancedBtns.style.justifyContent = 'flex-start';
 
     const copyFilterBtn = this.makeBtn(t(locale, 'settings.copyFilter'), 'gcc-btn', () => {
-      void this.callbacks.onCopyFilter().then(() => {
-        copyFilterBtn.textContent = t(locale, 'confirm.copied');
-        window.setTimeout(() => {
-          copyFilterBtn.textContent = t(locale, 'settings.copyFilter');
-        }, 1500);
-      });
+      void this.callbacks.onCopyFilter().then(
+        (ok) => {
+          copyFilterBtn.textContent = t(locale, ok ? 'confirm.copied' : 'confirm.copyFailed');
+          window.setTimeout(() => {
+            copyFilterBtn.textContent = t(locale, 'settings.copyFilter');
+          }, 1500);
+        },
+        () => {
+          copyFilterBtn.textContent = t(locale, 'confirm.copyFailed');
+          window.setTimeout(() => {
+            copyFilterBtn.textContent = t(locale, 'settings.copyFilter');
+          }, 1500);
+        },
+      );
     });
 
     const testBtn = this.makeBtn(t(locale, 'settings.testConnectivity'), 'gcc-btn', () => {
       testBtn.disabled = true;
       testBtn.textContent = t(locale, 'settings.testing');
-      void this.callbacks.onTestConnectivity().then((message) => {
-        resultSpan.textContent = message;
-        testBtn.disabled = false;
-        testBtn.textContent = t(locale, 'settings.testConnectivity');
-      });
+      void this.callbacks.onTestConnectivity().then(
+        (message) => {
+          resultSpan.textContent = message;
+          testBtn.disabled = false;
+          testBtn.textContent = t(locale, 'settings.testConnectivity');
+        },
+        (err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          resultSpan.textContent = t(locale, 'settings.testFail', { message: msg });
+          testBtn.disabled = false;
+          testBtn.textContent = t(locale, 'settings.testConnectivity');
+        },
+      );
     });
 
     const resultSpan = document.createElement('span');
@@ -248,16 +271,24 @@ export class SettingsDrawer {
       }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-
-      if (event.shiftKey) {
-        if (active === first || !this.box.contains(active)) {
-          event.preventDefault();
-          last.focus();
-        }
-      } else if (active === last || !this.box.contains(active)) {
+      // Shadow DOM safe active-element lookup (see focusTrap.ts).
+      const rootNode = this.box.getRootNode();
+      const active =
+        rootNode instanceof ShadowRoot || rootNode instanceof Document
+          ? activeElementInRoot(rootNode)
+          : document.activeElement;
+      const redirect = focusTrapRedirect({
+        shiftKey: event.shiftKey,
+        activeInside: active !== null && this.box.contains(active),
+        activeIsFirst: active === first,
+        activeIsLast: active === last,
+      });
+      if (redirect === 'first') {
         event.preventDefault();
         first.focus();
+      } else if (redirect === 'last') {
+        event.preventDefault();
+        last.focus();
       }
     }
   };
@@ -276,7 +307,7 @@ export class SettingsDrawer {
   }
 
   private restoreFocus(): void {
-    if (this.previouslyFocused && document.contains(this.previouslyFocused)) {
+    if (this.previouslyFocused && this.previouslyFocused.isConnected) {
       this.previouslyFocused.focus();
     }
   }
