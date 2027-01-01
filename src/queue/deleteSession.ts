@@ -40,7 +40,10 @@ function formatTimestamp(epochMs: number): string {
   if (Number.isNaN(date.getTime())) {
     return '----';
   }
-  return date.toISOString().slice(0, 16).replace('T', ' ');
+  // Local wall-clock time, matching the timestamps rendered in the panel list
+  // (toISOString() would print UTC and drift by the local offset, e.g. 8h in UTC+8).
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /**

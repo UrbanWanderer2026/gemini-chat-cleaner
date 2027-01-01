@@ -50,18 +50,32 @@ describe('reconcileDeleteSession', () => {
   });
 });
 
+function localStamp(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 describe('formatDeletionSummaryText', () => {
   it('renders Chinese summary with account, count and per-chat timestamp lines', () => {
+    const t1 = 1767139200000;
+    const t2 = 1767225600000;
     const text = formatDeletionSummaryText(
-      [chat('c_1', 'Alpha Plan', 1767139200000), chat('c_2', 'Beta Notes', 1767225600000)],
+      [chat('c_1', 'Alpha Plan', t1), chat('c_2', 'Beta Notes', t2)],
       '/u/1/',
       'zh-CN',
     );
     expect(text).toContain('Gemini 对话清理 — 待删除清单');
     expect(text).toContain('账号: /u/1/');
     expect(text).toContain('共 2 条');
-    expect(text).toContain('1. [2025-12-31 00:00] Alpha Plan');
-    expect(text).toContain('2. [2026-01-01 00:00] Beta Notes');
+    expect(text).toContain(`1. [${localStamp(t1)}] Alpha Plan`);
+    expect(text).toContain(`2. [${localStamp(t2)}] Beta Notes`);
+  });
+
+  it('formats timestamps in local wall-clock time (same as panel list), not UTC', () => {
+    const localMs = new Date(2027, 0, 1, 21, 10).getTime();
+    const text = formatDeletionSummaryText([chat('c_1', 'Local Time', localMs)], '', 'zh-CN');
+    expect(text).toContain('1. [2027-01-01 21:10] Local Time');
   });
 
   it('renders English summary', () => {
