@@ -1,0 +1,12 @@
+{
+  "page1WithCursor": [null, "CURSOR_V2_P2", [
+    ["c_v2_001", "Demo Chat Alpha", null, null, null, [1767139200, 0], null, null, null, 2, null],
+    ["c_v2_002", "Demo Chat Beta (non-standard type)", null, null, null, [1767052800, 123000000], null, null, null, null, null]
+  ]],
+  "page2Final": [null, null, [
+    ["c_v2_003", "Pinned Roadmap", null, null, null, [1766966400, 0], null, null, null, 2, true]
+  ]],
+  "pageLoopCursor": [null, "CURSOR_LOOP", [
+    ["c_v2_loop_001", "Loop Alpha", null, null, null, [1766880000, 0], null, null, null, 2, null]
+  ]]
+}

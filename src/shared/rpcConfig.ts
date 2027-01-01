@@ -1,4 +1,5 @@
 import { isValidRpcId } from '../protocol/batchexecute';
+import { loadUserPrefs, saveUserPrefs } from './prefs';
 
 export interface RpcIdConfig {
   listChats: string;
@@ -11,8 +12,6 @@ export const DEFAULT_RPC_CONFIG: RpcIdConfig = {
   readChat: 'hNvQHb',
   deleteChat: 'GzXR5e',
 };
-
-export const RPC_OVERRIDE_STORAGE_KEY = 'gcc_rpc_overrides_v1';
 
 /**
  * Validates and merges optional user hot-overrides with safe defaults.
@@ -35,28 +34,39 @@ export function resolveRpcConfig(overrides?: Partial<RpcIdConfig> | null): RpcId
   };
 }
 
+/**
+ * Loads the rpcId config from the unified `gcc_v2_` prefs namespace.
+ */
 export function loadRpcConfigFromStorage(storage: Pick<Storage, 'getItem'>): RpcIdConfig {
-  try {
-    const raw = storage.getItem(RPC_OVERRIDE_STORAGE_KEY);
-    if (!raw) {
-      return { ...DEFAULT_RPC_CONFIG };
-    }
-    const parsed = JSON.parse(raw) as Partial<RpcIdConfig>;
-    return resolveRpcConfig(parsed);
-  } catch {
-    return { ...DEFAULT_RPC_CONFIG };
-  }
+  const prefs = loadUserPrefs(storage);
+  return resolveRpcConfig({
+    listChats: prefs.rpcOverrides.list,
+    readChat: prefs.rpcOverrides.read,
+    deleteChat: prefs.rpcOverrides.delete,
+  });
 }
 
+/**
+ * Persists rpcId overrides into the unified `gcc_v2_` prefs namespace while
+ * preserving other prefs (locale / floating button).
+ */
 export function saveRpcConfigToStorage(
-  storage: Pick<Storage, 'setItem'>,
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
   overrides: Partial<RpcIdConfig>,
 ): RpcIdConfig {
-  const resolved = resolveRpcConfig(overrides);
-  try {
-    storage.setItem(RPC_OVERRIDE_STORAGE_KEY, JSON.stringify(resolved));
-  } catch {
-    // Ignore quota/storage restrictions gracefully
-  }
-  return resolved;
+  const prefs = loadUserPrefs(storage);
+  const next = {
+    ...prefs,
+    rpcOverrides: {
+      list: overrides.listChats,
+      read: overrides.readChat,
+      delete: overrides.deleteChat,
+    },
+  };
+  saveUserPrefs(storage, next);
+  return resolveRpcConfig({
+    listChats: overrides.listChats,
+    readChat: overrides.readChat,
+    deleteChat: overrides.deleteChat,
+  });
 }

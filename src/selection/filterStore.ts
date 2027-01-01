@@ -7,11 +7,38 @@ export interface WindowSlice {
   hasMore: boolean;
 }
 
+export type TimePreset = 'all' | 'older_7d' | 'older_30d' | 'older_90d' | 'custom';
+export type SortOrder = 'newest' | 'oldest';
+export type QuickChip = 'none' | 'short_title';
+
+export interface TimeFilter {
+  preset: TimePreset;
+  /** Reference "now" for age calculations (injectable for deterministic tests). */
+  nowMs: number;
+  /** Custom range lower bound (inclusive), epoch ms. */
+  customAfterMs?: number;
+  /** Custom range upper bound (inclusive), epoch ms. */
+  customBeforeMs?: number;
+}
+
+export interface SelectionSummary {
+  totalLoaded: number;
+  selectedCount: number;
+  selectedPinnedCount: number;
+  retainedPinnedCount: number;
+  retainedUnselectedCount: number;
+}
+
+export const SHORT_TITLE_MAX_LENGTH = 20;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
  * Pure state store for Slice 2:
  * - Keyword & optional regex filtering
+ * - Time-range presets + custom range + sort order + quick chips
  * - Default Fail-Safe pinned protection lock
- * - Single toggle, select-all, invert, clear, and Shift+Click range selection
+ * - Single toggle, select-all, select-all-unpinned, invert, clear, Shift range
  * - Windowed pagination slicing for 60fps rendering on 1,000+ conversations
  */
 export class FilterSelectionStore {
@@ -23,6 +50,9 @@ export class FilterSelectionStore {
   private regexError: string | null = null;
   private protectPinned = true;
   private lastAnchorId: string | null = null;
+  private timeFilter: TimeFilter = { preset: 'all', nowMs: Date.now() };
+  private sortOrder: SortOrder = 'newest';
+  private chip: QuickChip = 'none';
 
   public setItems(items: ChatItem[]): void {
     this.allItems = items.slice();
@@ -76,6 +106,33 @@ export class FilterSelectionStore {
 
   public getRegexError(): string | null {
     return this.regexError;
+  }
+
+  public setTimeFilter(filter: TimeFilter): void {
+    this.timeFilter = filter;
+    this.recomputeVisible();
+  }
+
+  public getTimeFilter(): TimeFilter {
+    return this.timeFilter;
+  }
+
+  public setSortOrder(order: SortOrder): void {
+    this.sortOrder = order;
+    this.recomputeVisible();
+  }
+
+  public getSortOrder(): SortOrder {
+    return this.sortOrder;
+  }
+
+  public setChip(chip: QuickChip): void {
+    this.chip = chip;
+    this.recomputeVisible();
+  }
+
+  public getChip(): QuickChip {
+    return this.chip;
   }
 
   public setProtectPinned(protectPinned: boolean): void {
@@ -155,6 +212,19 @@ export class FilterSelectionStore {
     }
   }
 
+  /**
+   * Selects every non-pinned item across ALL loaded conversations (not just
+   * the visible window), guaranteeing zero pinned chats are selected.
+   */
+  public selectAllUnpinned(): void {
+    for (const item of this.allItems) {
+      if (!item.isPinned) {
+        this.selectedIds.add(item.chatId);
+      }
+    }
+    this.lastAnchorId = null;
+  }
+
   public invertVisibleSelection(): void {
     for (const item of this.visibleItems) {
       if (!this.isSelectable(item)) {
@@ -184,6 +254,35 @@ export class FilterSelectionStore {
     this.recomputeVisible();
   }
 
+  public getSelectionSummary(): SelectionSummary {
+    let selectedCount = 0;
+    let selectedPinnedCount = 0;
+    let retainedPinnedCount = 0;
+    let retainedUnselectedCount = 0;
+
+    for (const item of this.allItems) {
+      const selected = this.selectedIds.has(item.chatId);
+      if (selected) {
+        selectedCount += 1;
+        if (item.isPinned) {
+          selectedPinnedCount += 1;
+        }
+      } else if (item.isPinned) {
+        retainedPinnedCount += 1;
+      } else {
+        retainedUnselectedCount += 1;
+      }
+    }
+
+    return {
+      totalLoaded: this.allItems.length,
+      selectedCount,
+      selectedPinnedCount,
+      retainedPinnedCount,
+      retainedUnselectedCount,
+    };
+  }
+
   private enforcePinnedProtection(): void {
     if (!this.protectPinned) {
       return;
@@ -195,29 +294,83 @@ export class FilterSelectionStore {
     }
   }
 
+  private matchesTimeFilter(item: ChatItem): boolean {
+    const filter = this.timeFilter;
+    if (filter.preset === 'all') {
+      return true;
+    }
+    // Safety: items without a valid updatedAt never match an age/custom filter
+    // (better to skip deletion than to delete something of unknown age).
+    if (!item.updatedAt || !Number.isFinite(item.updatedAt) || item.updatedAt <= 0) {
+      return false;
+    }
+
+    const now = filter.nowMs;
+    switch (filter.preset) {
+      case 'older_7d':
+        return item.updatedAt < now - 7 * DAY_MS;
+      case 'older_30d':
+        return item.updatedAt < now - 30 * DAY_MS;
+      case 'older_90d':
+        return item.updatedAt < now - 90 * DAY_MS;
+      case 'custom':
+        if (filter.customAfterMs !== undefined && item.updatedAt < filter.customAfterMs) {
+          return false;
+        }
+        if (filter.customBeforeMs !== undefined && item.updatedAt > filter.customBeforeMs) {
+          return false;
+        }
+        return true;
+      default:
+        return true;
+    }
+  }
+
+  private matchesChip(item: ChatItem): boolean {
+    if (this.chip === 'none') {
+      return true;
+    }
+    if (this.chip === 'short_title') {
+      return item.title.trim().length <= SHORT_TITLE_MAX_LENGTH;
+    }
+    return true;
+  }
+
   private recomputeVisible(): void {
     const trimmed = this.query.trim();
     this.regexError = null;
 
-    if (!trimmed) {
-      this.visibleItems = this.allItems.slice();
-      return;
-    }
+    let list = this.allItems.filter((item) => this.matchesTimeFilter(item));
+    list = list.filter((item) => this.matchesChip(item));
 
-    if (this.useRegex) {
-      try {
-        const regex = new RegExp(trimmed, 'i');
-        this.visibleItems = this.allItems.filter((item) => regex.test(item.title));
-      } catch (err) {
-        this.regexError = err instanceof Error ? err.message : '正则表达式语法错误';
-        this.visibleItems = [];
+    if (trimmed) {
+      if (this.useRegex) {
+        try {
+          const regex = new RegExp(trimmed, 'i');
+          list = list.filter((item) => regex.test(item.title));
+        } catch (err) {
+          this.regexError = err instanceof Error ? err.message : '正则表达式语法错误';
+          list = [];
+        }
+      } else {
+        const lower = trimmed.toLowerCase();
+        list = list.filter((item) => item.title.toLowerCase().includes(lower));
       }
-      return;
     }
 
-    const lower = trimmed.toLowerCase();
-    this.visibleItems = this.allItems.filter((item) =>
-      item.title.toLowerCase().includes(lower),
-    );
+    this.visibleItems = this.sortItems(list);
+  }
+
+  private sortItems(list: ChatItem[]): ChatItem[] {
+    const sorted = list.slice();
+    const newestFirst = this.sortOrder === 'newest';
+    sorted.sort((a, b) => {
+      const diff = newestFirst ? b.updatedAt - a.updatedAt : a.updatedAt - b.updatedAt;
+      if (diff !== 0) {
+        return diff;
+      }
+      return a.title.localeCompare(b.title);
+    });
+    return sorted;
   }
 }

@@ -3,6 +3,7 @@ import {
   SLICE1_RPC_IDS,
   type ChatItem,
   type ListChatsPage,
+  type LoadEndReason,
 } from '../shared/types';
 
 export type RpcInvoker = (rpcId: string, payload: unknown) => Promise<unknown>;
@@ -14,14 +15,21 @@ export interface FetchAllChatsOptions {
   maxDelayMs?: number;
   maxPages?: number;
   signal?: AbortSignal;
+  /** Resume cursor: begin pagination from this cursor instead of the first page. */
+  startCursor?: string | null;
+  /** Already-loaded chatIds used to de-duplicate on resume. */
+  existingIds?: string[];
   onProgress?: (loadedCount: number, pageCount: number, batch: ChatItem[]) => void;
 }
 
 export interface FetchAllChatsResult {
   items: ChatItem[];
-  pageCount: number;
-  stoppedEarly: boolean;
-  stopReason: 'completed' | 'aborted' | 'max_pages' | 'cursor_loop';
+  /** Cursor to resume from; null when the source was exhausted. */
+  nextCursor: string | null;
+  pagesFetched: number;
+  loadEndReason: LoadEndReason;
+  /** Present when loadEndReason === 'error'. */
+  error?: unknown;
 }
 
 /** Gate 0 verified MaZiqc response indices. */
@@ -30,6 +38,15 @@ const MAZIQC_TOP_INDEX = {
   ITEMS: 2,
 } as const;
 
+/**
+ * Gate 0 verified MaZiqc response item indices.
+ *
+ * IMPORTANT (V2 anti-misjudgment): `CHAT_TYPE` (slot 9) is a nullable type
+ * marker (2 = standard chat, null = non-standard) and MUST NOT be used as the
+ * pinned signal. Pinned status lives at `PINNED_MARKER` (slot 10). A null
+ * `CHAT_TYPE` is normal for many conversations and must never lock a chat
+ * as pinned.
+ */
 const MAZIQC_ITEM_INDEX = {
   CHAT_ID: 0,
   TITLE: 1,
@@ -39,13 +56,16 @@ const MAZIQC_ITEM_INDEX = {
 } as const;
 
 /**
- * Builds the MaZiqc request payload verified in Gate 0.
+ * Builds the MaZiqc request payload verified in the V2 real-device probe.
+ * The trailing filter array `[null, null, 1, null, null, null, null, null, null, 1]`
+ * returns a full page with a valid `hasNextCursor`, unlike the V1 payload
+ * `[0, null, 1]` which was truncated server-side at ~9 items.
  */
 export function buildListChatsPayload(
   pageSize: number,
   cursor: string | null,
 ): unknown[] {
-  return [pageSize, cursor, [0, null, 1]];
+  return [pageSize, cursor, [null, null, 1, null, null, null, null, null, null, 1]];
 }
 
 /**
@@ -104,8 +124,8 @@ export function parseListChatsPage(topArr: unknown): ListChatsPage {
 }
 
 /**
- * Fetches all conversations via MaZiqc cursor pagination with jittered throttling
- * (default 150–250ms per V1.2 plan) and mid-run AbortSignal support.
+ * Fetches conversations via MaZiqc cursor pagination with jittered throttling
+ * (default 150–250ms), mid-run AbortSignal support, and resume/de-dup support.
  */
 export async function fetchAllChats(
   invokeRpc: RpcInvoker,
@@ -119,37 +139,43 @@ export async function fetchAllChats(
   const signal = options.signal;
 
   const items: ChatItem[] = [];
-  const seenIds = new Set<string>();
+  const seenIds = new Set<string>(options.existingIds ?? []);
   const seenCursors = new Set<string>();
 
-  let cursor: string | null = null;
-  let pageCount = 0;
+  let cursor: string | null = options.startCursor ?? null;
+  let pagesFetched = 0;
 
-  while (pageCount < maxPages) {
+  while (pagesFetched < maxPages) {
     if (signal?.aborted) {
-      return { items, pageCount, stoppedEarly: true, stopReason: 'aborted' };
+      return { items, nextCursor: cursor, pagesFetched, loadEndReason: 'aborted' };
     }
 
-    if (pageCount > 0) {
+    if (pagesFetched > 0) {
       const delay = computeJitterDelay(minDelayMs, maxDelayMs);
       if (delay > 0) {
         const aborted = await sleepWithAbort(delay, signal);
         if (aborted) {
-          return { items, pageCount, stoppedEarly: true, stopReason: 'aborted' };
+          return { items, nextCursor: cursor, pagesFetched, loadEndReason: 'aborted' };
         }
       }
     }
 
     const payload = buildListChatsPayload(pageSize, cursor);
-    const rawPage = await invokeRpc(rpcId, payload);
+
+    let rawPage: unknown;
+    try {
+      rawPage = await invokeRpc(rpcId, payload);
+    } catch (err) {
+      return { items, nextCursor: cursor, pagesFetched, loadEndReason: 'error', error: err };
+    }
 
     // Check abort BEFORE mutating state or emitting progress for an in-flight response.
     if (signal?.aborted) {
-      return { items, pageCount, stoppedEarly: true, stopReason: 'aborted' };
+      return { items, nextCursor: cursor, pagesFetched, loadEndReason: 'aborted' };
     }
 
     const page = parseListChatsPage(rawPage);
-    pageCount += 1;
+    pagesFetched += 1;
 
     const newBatch: ChatItem[] = [];
     for (const item of page.items) {
@@ -160,21 +186,21 @@ export async function fetchAllChats(
       }
     }
 
-    options.onProgress?.(items.length, pageCount, newBatch);
+    options.onProgress?.(items.length, pagesFetched, newBatch);
 
     if (!page.nextCursor) {
-      return { items, pageCount, stoppedEarly: false, stopReason: 'completed' };
+      return { items, nextCursor: null, pagesFetched, loadEndReason: 'exhausted' };
     }
 
     if (seenCursors.has(page.nextCursor)) {
-      return { items, pageCount, stoppedEarly: true, stopReason: 'cursor_loop' };
+      return { items, nextCursor: page.nextCursor, pagesFetched, loadEndReason: 'cursor_loop' };
     }
 
     seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
 
-  return { items, pageCount, stoppedEarly: true, stopReason: 'max_pages' };
+  return { items, nextCursor: cursor, pagesFetched, loadEndReason: 'max_pages_reached' };
 }
 
 function extractUpdatedAtMs(rawTs: unknown): number {

@@ -17,6 +17,17 @@ export type RpcErrorCode =
   | 'PARSE_ERROR'
   | 'BRIDGE_TIMEOUT';
 
+/**
+ * Why a full-history load stopped. Shared by protocol layer and the UI
+ * so the panel can render the exact termination reason and offer resume.
+ */
+export type LoadEndReason =
+  | 'exhausted'
+  | 'max_pages_reached'
+  | 'cursor_loop'
+  | 'aborted'
+  | 'error';
+
 export class RpcError extends Error {
   public readonly code: RpcErrorCode;
   public readonly status?: number;
@@ -85,6 +96,8 @@ export type BridgeResponse =
       ok: true;
       hasCredentials: boolean;
       accountPath: string;
+      /** Interface locale (WIZ_global_data.TuX5cc) for language detection. */
+      hl: string;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;
