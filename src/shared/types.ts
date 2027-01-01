@@ -96,6 +96,8 @@ export type BridgeResponse =
       ok: true;
       hasCredentials: boolean;
       accountPath: string;
+      /** Interface locale (WIZ_global_data.TuX5cc) for language detection. */
+      hl: string;
     }
   | {
       channel: typeof BRIDGE_CHANNEL;

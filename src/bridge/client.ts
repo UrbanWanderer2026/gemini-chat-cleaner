@@ -73,7 +73,7 @@ function sendBridgeRequest(
 export async function ensureMainWorldReady(
   maxAttempts = 8,
   attemptTimeoutMs = 400,
-): Promise<{ hasCredentials: boolean; accountPath: string }> {
+): Promise<{ hasCredentials: boolean; accountPath: string; hl: string }> {
   let lastError: Error | null = null;
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
@@ -92,6 +92,7 @@ export async function ensureMainWorldReady(
         return {
           hasCredentials: res.hasCredentials,
           accountPath: res.accountPath,
+          hl: res.hl,
         };
       }
     } catch (err) {

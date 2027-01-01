@@ -61,7 +61,8 @@ export function isValidBridgeResponse(data: unknown): data is BridgeResponse {
     return (
       data['ok'] === true &&
       typeof data['hasCredentials'] === 'boolean' &&
-      typeof data['accountPath'] === 'string'
+      typeof data['accountPath'] === 'string' &&
+      typeof data['hl'] === 'string'
     );
   }
 

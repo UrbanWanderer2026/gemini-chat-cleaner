@@ -10,7 +10,8 @@
     "test": "vitest",
     "test:run": "vitest run",
     "build": "node scripts/build.mjs",
-    "check:iife": "node scripts/check-iife.mjs"
+    "check:iife": "node scripts/check-iife.mjs",
+    "check:size": "node scripts/check-bundle-size.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.287",

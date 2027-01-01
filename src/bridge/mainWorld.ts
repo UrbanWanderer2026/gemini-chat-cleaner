@@ -165,6 +165,7 @@ function initMainWorldBridge(): void {
         ok: true,
         hasCredentials: creds !== null,
         accountPath: creds ? creds.accountPath : extractAccountPath(window.location.pathname),
+        hl: creds ? creds.hl : 'en',
       });
       return;
     }

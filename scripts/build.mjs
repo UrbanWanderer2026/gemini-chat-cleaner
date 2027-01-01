@@ -24,7 +24,7 @@ await Promise.all(
       format: 'iife',
       platform: 'browser',
       target: ['chrome114', 'edge114'],
-      minify: false,
+      minify: true,
       sourcemap: false,
       legalComments: 'none',
     }),

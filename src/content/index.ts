@@ -9,12 +9,14 @@ import { isHighRiskDeleteBatch, runDeleteQueue } from '../protocol/deleteChat';
 import { fetchAllChats } from '../protocol/listChats';
 import { FilterSelectionStore } from '../selection/filterStore';
 import { isTogglePanelMessage } from '../shared/bridgeGuards';
+import { loadUserPrefs, saveUserPrefs, type Locale } from '../shared/prefs';
 import {
   loadRpcConfigFromStorage,
   saveRpcConfigToStorage,
   type RpcIdConfig,
 } from '../shared/rpcConfig';
 import { RpcError, type ChatItem } from '../shared/types';
+import { detectInitialLocale, t } from '../ui/i18n';
 import { ChatListPanel } from '../ui/panel';
 
 const WINDOW_STEP = 60;
@@ -27,13 +29,51 @@ let windowLimit = WINDOW_STEP;
 let lastFailedDeleteItems: ChatItem[] = [];
 let resumeCursor: string | null = null;
 
+// Locale + prefs state (persisted under gcc_v2_ namespace with try/catch).
+const safeStorage: Pick<Storage, 'getItem' | 'setItem'> = {
+  getItem: (key) => {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (key, value) => {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // Ignore private-mode / quota errors gracefully.
+    }
+  },
+};
+
+let savedLocale: Locale | undefined = loadUserPrefs(safeStorage).locale;
+let interfaceLocale: string | undefined;
+let currentLocale: Locale = savedLocale ?? detectInitialLocale(undefined, navigator.language);
+
+function getEffectiveLocale(): Locale {
+  return savedLocale ?? detectInitialLocale(interfaceLocale, navigator.language);
+}
+
+function applyLocale(next: Locale): void {
+  if (currentLocale === next) {
+    return;
+  }
+  currentLocale = next;
+  panel?.setLocale(currentLocale);
+}
+
 function isContextInvalidatedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes('Extension context invalidated');
 }
 
 function getRpcConfig(): RpcIdConfig {
-  return loadRpcConfigFromStorage(window.localStorage);
+  return loadRpcConfigFromStorage(safeStorage);
+}
+
+function getShowFloatingButton(): boolean {
+  return loadUserPrefs(safeStorage).showFloatingButton;
 }
 
 function renderListView(): void {
@@ -50,7 +90,7 @@ function renderListView(): void {
   ui.updateSelectionSummary(store.getSelectedCount(), activeAbortController !== null);
   const regexErr = store.getRegexError();
   if (regexErr) {
-    ui.setError(`正则表达式错误：${regexErr}`);
+    ui.setError(t(currentLocale, 'err.regex', { message: regexErr }));
   }
 }
 
@@ -59,131 +99,151 @@ function getOrCreatePanel(): ChatListPanel {
     return panel;
   }
 
-  panel = new ChatListPanel({
-    onReload: () => {
-      void startLoadingChats(false);
-    },
-    onStopTask: () => {
-      activeAbortController?.abort();
-    },
-    onClose: () => {
-      activeAbortController?.abort();
-      panel?.hide();
-    },
-    onResumeLoad: () => {
-      void startLoadingChats(true);
-    },
-    onSearchChange: (query) => {
-      windowLimit = WINDOW_STEP;
-      store.setQuery(query);
-      if (!store.getRegexError()) {
-        panel?.setError(null);
-      }
-      renderListView();
-    },
-    onRegexToggle: (useRegex) => {
-      windowLimit = WINDOW_STEP;
-      store.setUseRegex(useRegex);
-      if (!store.getRegexError()) {
-        panel?.setError(null);
-      }
-      renderListView();
-    },
-    onProtectPinnedToggle: (protect) => {
-      store.setProtectPinned(protect);
-      renderListView();
-    },
-    onToggleSelect: (chatId, shiftKey) => {
-      store.selectWithShift(chatId, shiftKey);
-      renderListView();
-    },
-    onSelectAll: () => {
-      store.selectAllVisible();
-      renderListView();
-    },
-    onInvertSelection: () => {
-      store.invertVisibleSelection();
-      renderListView();
-    },
-    onClearSelection: () => {
-      store.clearSelection();
-      renderListView();
-    },
-    onLoadMoreWindow: () => {
-      windowLimit += WINDOW_STEP;
-      renderListView();
-    },
-    onExportOnly: () => {
-      const selected = store.getSelectedItems();
-      if (selected.length === 0) {
-        return;
-      }
-      if (selected.length > LARGE_EXPORT_WARNING_THRESHOLD) {
+  panel = new ChatListPanel(
+    {
+      onReload: () => {
+        void startLoadingChats(false);
+      },
+      onStopTask: () => {
+        activeAbortController?.abort();
+      },
+      onClose: () => {
+        activeAbortController?.abort();
+        panel?.hide();
+      },
+      onResumeLoad: () => {
+        void startLoadingChats(true);
+      },
+      onTogglePanel: () => {
+        handleTogglePanel();
+      },
+      onSearchChange: (query) => {
+        windowLimit = WINDOW_STEP;
+        store.setQuery(query);
+        if (!store.getRegexError()) {
+          panel?.setError(null);
+        }
+        renderListView();
+      },
+      onRegexToggle: (useRegex) => {
+        windowLimit = WINDOW_STEP;
+        store.setUseRegex(useRegex);
+        if (!store.getRegexError()) {
+          panel?.setError(null);
+        }
+        renderListView();
+      },
+      onProtectPinnedToggle: (protect) => {
+        store.setProtectPinned(protect);
+        renderListView();
+      },
+      onToggleSelect: (chatId, shiftKey) => {
+        store.selectWithShift(chatId, shiftKey);
+        renderListView();
+      },
+      onSelectAll: () => {
+        store.selectAllVisible();
+        renderListView();
+      },
+      onInvertSelection: () => {
+        store.invertVisibleSelection();
+        renderListView();
+      },
+      onClearSelection: () => {
+        store.clearSelection();
+        renderListView();
+      },
+      onLoadMoreWindow: () => {
+        windowLimit += WINDOW_STEP;
+        renderListView();
+      },
+      onExportOnly: () => {
+        const selected = store.getSelectedItems();
+        if (selected.length === 0) {
+          return;
+        }
+        if (selected.length > LARGE_EXPORT_WARNING_THRESHOLD) {
+          panel?.openConfirmModal({
+            title: t(currentLocale, 'confirm.exportTitle', { count: selected.length }),
+            description: t(currentLocale, 'confirm.exportDesc', {
+              threshold: LARGE_EXPORT_WARNING_THRESHOLD,
+            }),
+            items: selected,
+            highRisk: false,
+            confirmLabel: t(currentLocale, 'confirm.exportConfirm'),
+            onConfirm: () => {
+              void startExportOnly(selected);
+            },
+          });
+        } else {
+          void startExportOnly(selected);
+        }
+      },
+      onExportAndDelete: () => {
+        const selected = store.getSelectedItems();
+        if (selected.length === 0) {
+          return;
+        }
+        const highRisk = isHighRiskDeleteBatch(selected);
         panel?.openConfirmModal({
-          title: `大批量导出提醒（${selected.length} 条）`,
-          description: `一次导出超过 ${LARGE_EXPORT_WARNING_THRESHOLD} 条对话会占用较多浏览器内存并需要数十秒限流拉取，建议确认后继续。`,
+          title: t(currentLocale, 'confirm.exportDeleteTitle', { count: selected.length }),
+          description: t(currentLocale, 'confirm.exportDeleteDesc'),
           items: selected,
-          highRisk: false,
-          confirmLabel: '继续导出 ZIP',
+          highRisk,
+          confirmLabel: t(currentLocale, 'confirm.exportDeleteConfirm'),
           onConfirm: () => {
-            void startExportOnly(selected);
+            void startExportAndDelete(selected);
           },
         });
-      } else {
-        void startExportOnly(selected);
-      }
+      },
+      onDeleteSelected: () => {
+        const selected = store.getSelectedItems();
+        if (selected.length === 0) {
+          return;
+        }
+        panel?.openConfirmModal({
+          title: t(currentLocale, 'confirm.deleteTitle', { count: selected.length }),
+          description: t(currentLocale, 'confirm.deleteDesc'),
+          items: selected,
+          highRisk: isHighRiskDeleteBatch(selected),
+          confirmLabel: t(currentLocale, 'confirm.deleteConfirm'),
+          onConfirm: () => {
+            void startDeleteBatch(selected);
+          },
+        });
+      },
+      onRetryFailed: () => {
+        if (lastFailedDeleteItems.length === 0) {
+          return;
+        }
+        const retryBatch = lastFailedDeleteItems.slice();
+        void startDeleteBatch(retryBatch);
+      },
+      onRefreshSidebar: () => {
+        window.location.reload();
+      },
+      onSaveLocale: (locale) => {
+        savedLocale = locale;
+        const prefs = loadUserPrefs(safeStorage);
+        saveUserPrefs(safeStorage, { ...prefs, locale });
+        applyLocale(getEffectiveLocale());
+      },
+      onToggleFloatingButton: (show) => {
+        const prefs = loadUserPrefs(safeStorage);
+        saveUserPrefs(safeStorage, { ...prefs, showFloatingButton: show });
+        if (panel && !panel.isVisible()) {
+          panel.setFloatingButtonVisible(show);
+        }
+      },
+      onSaveRpcConfig: (overrides) => saveRpcConfigToStorage(safeStorage, overrides),
+      onGetRpcConfig: () => getRpcConfig(),
+      onGetShowFloatingButton: () => getShowFloatingButton(),
+      onGetSavedLocale: () => savedLocale,
     },
-    onExportAndDelete: () => {
-      const selected = store.getSelectedItems();
-      if (selected.length === 0) {
-        return;
-      }
-      const highRisk = isHighRiskDeleteBatch(selected);
-      const memNote =
-        selected.length > LARGE_EXPORT_WARNING_THRESHOLD
-          ? `（已超 ${LARGE_EXPORT_WARNING_THRESHOLD} 条，导出将占用较多内存）`
-          : '';
-      panel?.openConfirmModal({
-        title: `确认导出并永久删除 ${selected.length} 条对话`,
-        description: `将先逐条导出为 Markdown ZIP 下载备份${memNote}；若导出过程中任一条失败，将自动阻断删除。删除后不可撤销。`,
-        items: selected,
-        highRisk,
-        confirmLabel: '确认导出并删除',
-        onConfirm: () => {
-          void startExportAndDelete(selected);
-        },
-      });
-    },
-    onDeleteSelected: () => {
-      const selected = store.getSelectedItems();
-      if (selected.length === 0) {
-        return;
-      }
-      panel?.openConfirmModal({
-        title: `确认永久删除 ${selected.length} 条对话`,
-        description: '此操作会通过 Gemini 底层接口永久删除所选对话，无回收站且无法撤销。',
-        items: selected,
-        highRisk: isHighRiskDeleteBatch(selected),
-        confirmLabel: '确认永久删除',
-        onConfirm: () => {
-          void startDeleteBatch(selected);
-        },
-      });
-    },
-    onRetryFailed: () => {
-      if (lastFailedDeleteItems.length === 0) {
-        return;
-      }
-      const retryBatch = lastFailedDeleteItems.slice();
-      void startDeleteBatch(retryBatch);
-    },
-    onRefreshSidebar: () => {
-      window.location.reload();
-    },
-    onSaveRpcConfig: (overrides) => saveRpcConfigToStorage(window.localStorage, overrides),
-    onGetRpcConfig: () => getRpcConfig(),
-  });
+    currentLocale,
+  );
 
+  panel.setFloatingButtonVisible(getShowFloatingButton());
   return panel;
 }
 
@@ -208,7 +268,7 @@ async function startLoadingChats(resume = false): Promise<void> {
   ui.setRetryFailedCount(0);
   ui.setResumeLoad(false);
   renderListView();
-  ui.setBusy(true, '正在与页面主世界建立 PING/PONG 桥接...');
+  ui.setBusy(true, t(currentLocale, 'status.connecting'));
 
   try {
     const handshake = await ensureMainWorldReady();
@@ -216,15 +276,18 @@ async function startLoadingChats(resume = false): Promise<void> {
       return;
     }
 
+    interfaceLocale = handshake.hl;
+    applyLocale(getEffectiveLocale());
     ui.setAccountPath(handshake.accountPath);
+
     if (!handshake.hasCredentials) {
       throw new RpcError(
         'MISSING_CREDENTIALS',
-        '页面凭证尚未就绪（WIZ_global_data.SNlM0e 缺失），请确认已登录并刷新 Gemini 页面。',
+        t(currentLocale, 'err.credentials'),
       );
     }
 
-    ui.setBusy(true, '已连接，正在分页拉取全量对话...');
+    ui.setBusy(true, t(currentLocale, 'status.fetching'));
     const cfg = getRpcConfig();
     let accumulated: ChatItem[] = baseItems.slice();
 
@@ -245,7 +308,7 @@ async function startLoadingChats(resume = false): Promise<void> {
           store.setItems(accumulated);
           renderListView();
         }
-        ui.setBusy(true, `正在加载：已拉取 ${loadedCount} 条（第 ${pageCount} 页）...`);
+        ui.setBusy(true, t(currentLocale, 'status.loading', { loaded: loadedCount, page: pageCount }));
       },
     });
 
@@ -259,26 +322,26 @@ async function startLoadingChats(resume = false): Promise<void> {
 
     if (result.loadEndReason === 'error') {
       handleError(ui, result.error);
-      ui.setBusy(false, '加载出错');
+      ui.setBusy(false, t(currentLocale, 'status.loadError'));
       ui.setResumeLoad(false);
       return;
     }
 
     if (result.loadEndReason === 'exhausted') {
       hasLoadedOnce = true;
-      ui.setBusy(false, `已加载全部 ${finalItems.length} 条对话`);
+      ui.setBusy(false, t(currentLocale, 'status.loadedAll', { count: finalItems.length }));
       ui.setResumeLoad(false);
     } else if (result.loadEndReason === 'max_pages_reached') {
       hasLoadedOnce = true;
-      ui.setBusy(false, `已触达加载上限，当前 ${finalItems.length} 条（可继续加载）`);
+      ui.setBusy(false, t(currentLocale, 'status.maxPages', { count: finalItems.length }));
       ui.setResumeLoad(result.nextCursor !== null);
     } else if (result.loadEndReason === 'cursor_loop') {
       hasLoadedOnce = true;
-      ui.setBusy(false, `检测到重复游标已停止：当前 ${finalItems.length} 条`);
+      ui.setBusy(false, t(currentLocale, 'status.cursorLoop', { count: finalItems.length }));
       ui.setResumeLoad(false);
     } else {
       // aborted
-      ui.setBusy(false, `已中止加载：当前 ${finalItems.length} 条`);
+      ui.setBusy(false, t(currentLocale, 'status.abortedLoad', { count: finalItems.length }));
       ui.setResumeLoad(result.nextCursor !== null);
     }
   } catch (err) {
@@ -286,7 +349,7 @@ async function startLoadingChats(resume = false): Promise<void> {
       return;
     }
     handleError(ui, err);
-    ui.setBusy(false, '加载中断');
+    ui.setBusy(false, t(currentLocale, 'status.loadInterrupted'));
     ui.setResumeLoad(false);
   } finally {
     if (activeAbortController === controller) {
@@ -510,12 +573,14 @@ function applyDeleteOutcome(
 
 function handleError(ui: ChatListPanel, err: unknown): void {
   if (isContextInvalidatedError(err)) {
-    ui.setError('扩展已更新或重载（Extension context invalidated），请刷新当前 Gemini 页面。');
+    ui.setError(t(currentLocale, 'err.invalidated'));
+  } else if (err instanceof RpcError && err.code === 'MISSING_CREDENTIALS') {
+    ui.setError(t(currentLocale, 'err.credentials'));
   } else if (err instanceof RpcError) {
     ui.setError(err.message);
   } else {
     const msg = err instanceof Error ? err.message : String(err);
-    ui.setError(`操作失败：${msg}`);
+    ui.setError(t(currentLocale, 'err.generic', { message: msg }));
   }
 }
 
@@ -533,7 +598,7 @@ function handleTogglePanel(): void {
 }
 
 /**
- * Esc priority stack (PLAN V1.2 §1.6):
+ * Esc priority stack:
  * 1. Abort running queue
  * 2. Close open confirmation / settings modal
  * 3. Hide panel
@@ -574,7 +639,7 @@ function registerRuntimeListener(): void {
         }
       } catch (err) {
         if (isContextInvalidatedError(err)) {
-          panel?.setError('扩展上下文已失效，请刷新页面后重试。');
+          panel?.setError(t(currentLocale, 'err.invalidated'));
         }
       }
     });

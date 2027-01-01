@@ -1,11 +1,17 @@
+import type { Locale } from '../shared/prefs';
 import type { RpcIdConfig } from '../shared/rpcConfig';
 import type { ChatItem } from '../shared/types';
+import { ConfirmModal, type ConfirmModalOptions } from './confirmModal';
+import { t } from './i18n';
+import { SettingsDrawer } from './settingsDrawer';
+import { accountPathLabel } from './state';
 
 export interface PanelCallbacks {
   onReload: () => void;
   onStopTask: () => void;
   onClose: () => void;
   onResumeLoad: () => void;
+  onTogglePanel: () => void;
   onSearchChange: (query: string) => void;
   onRegexToggle: (useRegex: boolean) => void;
   onProtectPinnedToggle: (protect: boolean) => void;
@@ -19,11 +25,15 @@ export interface PanelCallbacks {
   onDeleteSelected: () => void;
   onRetryFailed: () => void;
   onRefreshSidebar: () => void;
+  onSaveLocale: (locale: Locale | undefined) => void;
+  onToggleFloatingButton: (show: boolean) => void;
   onSaveRpcConfig: (cfg: Partial<RpcIdConfig>) => RpcIdConfig;
   onGetRpcConfig: () => RpcIdConfig;
+  onGetShowFloatingButton: () => boolean;
+  onGetSavedLocale: () => Locale | undefined;
 }
 
-export interface ConfirmModalOptions {
+export interface PanelConfirmOptions {
   title: string;
   description: string;
   items: ChatItem[];
@@ -66,7 +76,7 @@ const PANEL_STYLES = `
     background: #f8fafc;
     gap: 8px;
   }
-  .gcc-title-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .gcc-title-wrap { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
   .gcc-title { font-size: 14px; font-weight: 600; color: #0f172a; margin: 0; white-space: nowrap; }
   .gcc-badge {
     font-size: 11px;
@@ -76,6 +86,17 @@ const PANEL_STYLES = `
     background: #e0f2fe;
     color: #0369a1;
     white-space: nowrap;
+  }
+  .gcc-header-account {
+    font-size: 11px;
+    color: #475569;
+    background: #f1f5f9;
+    padding: 2px 7px;
+    border-radius: 6px;
+    white-space: nowrap;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .gcc-actions { display: flex; align-items: center; gap: 5px; }
   .gcc-btn {
@@ -98,6 +119,11 @@ const PANEL_STYLES = `
   .gcc-btn-danger-soft { border-color: #fca5a5; background: #fef2f2; color: #b91c1c; }
   .gcc-btn-danger-soft:hover { background: #fee2e2; }
   .gcc-btn-close { width: 26px; height: 26px; padding: 0; font-size: 16px; line-height: 1; }
+  .gcc-btn:focus-visible, .gcc-input:focus-visible, .gcc-item-checkbox:focus-visible,
+  .gcc-item-title:focus-visible, .gcc-float-btn:focus-visible, select:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+  }
   .gcc-progress-track {
     height: 3px;
     width: 100%;
@@ -134,6 +160,7 @@ const PANEL_STYLES = `
     font-size: 12px;
     color: #0f172a;
     outline: none;
+    min-width: 0;
   }
   .gcc-input:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12); }
   .gcc-check-label {
@@ -153,7 +180,7 @@ const PANEL_STYLES = `
     gap: 6px;
     flex-wrap: wrap;
   }
-  .gcc-sel-btns { display: flex; align-items: center; gap: 5px; }
+  .gcc-sel-btns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
   .gcc-status-bar {
     padding: 8px 14px;
     font-size: 12px;
@@ -248,7 +275,9 @@ const PANEL_STYLES = `
   .gcc-modal-backdrop.hidden { display: none; }
   .gcc-modal {
     width: 100%;
-    max-width: 380px;
+    max-width: 400px;
+    max-height: 100%;
+    overflow-y: auto;
     background: #ffffff;
     border-radius: 12px;
     padding: 16px;
@@ -259,6 +288,13 @@ const PANEL_STYLES = `
   }
   .gcc-modal h3 { margin: 0; font-size: 15px; color: #0f172a; }
   .gcc-modal p { margin: 0; font-size: 12px; color: #475569; line-height: 1.5; }
+  .gcc-modal-account {
+    font-size: 11px;
+    color: #0369a1;
+    background: #e0f2fe;
+    border-radius: 6px;
+    padding: 4px 8px;
+  }
   .gcc-preview-list {
     margin: 0;
     padding: 8px 10px 8px 22px;
@@ -272,12 +308,34 @@ const PANEL_STYLES = `
   }
   .gcc-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
   .gcc-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #334155; }
+  .gcc-settings-subheading { margin: 4px 0 0; font-size: 12px; font-weight: 600; color: #0f172a; }
+  .gcc-settings-hint { margin: 0 0 4px; font-size: 11px; color: #64748b; }
+  .gcc-float-btn {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    width: 46px;
+    height: 46px;
+    border-radius: 50%;
+    border: 1px solid #2563eb;
+    background: #2563eb;
+    color: #ffffff;
+    font-size: 18px;
+    cursor: pointer;
+    box-shadow: 0 8px 20px rgba(37, 99, 235, 0.35);
+    z-index: 2147483646;
+    display: none;
+    align-items: center;
+    justify-content: center;
+  }
+  .gcc-float-btn.visible { display: flex; }
 `;
 
 export class ChatListPanel {
   private readonly host: HTMLDivElement;
   private readonly drawer: HTMLDivElement;
   private readonly countBadge: HTMLSpanElement;
+  private readonly accountBadge: HTMLSpanElement;
   private readonly progressTrack: HTMLDivElement;
   private readonly statusText: HTMLSpanElement;
   private readonly reloadBtn: HTMLButtonElement;
@@ -295,18 +353,20 @@ export class ChatListPanel {
   private readonly exportBtn: HTMLButtonElement;
   private readonly exportDeleteBtn: HTMLButtonElement;
   private readonly deleteBtn: HTMLButtonElement;
-  private readonly modalBackdrop: HTMLDivElement;
-  private readonly modalBox: HTMLDivElement;
+  private readonly floatBtn: HTMLButtonElement;
   private readonly callbacks: PanelCallbacks;
+  private readonly confirmModal: ConfirmModal;
+  private readonly settingsDrawer: SettingsDrawer;
 
+  private locale: Locale;
   private visible = false;
-  private modalOpen = false;
   private accountPath = '';
+  private selectedCount = 0;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
-  private cooldownTimer: ReturnType<typeof setInterval> | null = null;
 
-  constructor(callbacks: PanelCallbacks) {
+  constructor(callbacks: PanelCallbacks, initialLocale: Locale) {
     this.callbacks = callbacks;
+    this.locale = initialLocale;
     const existing = document.getElementById(HOST_ID);
     if (existing) {
       existing.remove();
@@ -323,7 +383,7 @@ export class ChatListPanel {
     this.drawer = document.createElement('div');
     this.drawer.className = 'gcc-drawer hidden';
     this.drawer.setAttribute('role', 'dialog');
-    this.drawer.setAttribute('aria-label', 'Gemini 对话清理助手');
+    this.drawer.setAttribute('aria-label', t(this.locale, 'panel.title'));
 
     // Header
     const header = document.createElement('div');
@@ -332,24 +392,30 @@ export class ChatListPanel {
     titleWrap.className = 'gcc-title-wrap';
     const titleEl = document.createElement('h2');
     titleEl.className = 'gcc-title';
-    titleEl.textContent = 'Gemini 对话清理助手';
+    titleEl.textContent = t(this.locale, 'panel.title');
     this.countBadge = document.createElement('span');
     this.countBadge.className = 'gcc-badge';
-    this.countBadge.textContent = '0 条';
-    titleWrap.append(titleEl, this.countBadge);
+    this.countBadge.textContent = '0';
+    this.accountBadge = document.createElement('span');
+    this.accountBadge.className = 'gcc-header-account hidden';
+    titleWrap.append(titleEl, this.countBadge, this.accountBadge);
 
     const actions = document.createElement('div');
     actions.className = 'gcc-actions';
 
-    this.reloadBtn = this.makeBtn('重新加载', 'gcc-btn', () => callbacks.onReload());
-    this.stopBtn = this.makeBtn('停止', 'gcc-btn gcc-btn-danger-soft', () => callbacks.onStopTask());
+    this.reloadBtn = this.makeBtn(t(this.locale, 'action.reload'), 'gcc-btn', () =>
+      callbacks.onReload(),
+    );
+    this.stopBtn = this.makeBtn(t(this.locale, 'action.stop'), 'gcc-btn gcc-btn-danger-soft', () =>
+      callbacks.onStopTask(),
+    );
     this.stopBtn.style.display = 'none';
 
-    const settingsBtn = this.makeBtn('⚙', 'gcc-btn', () => this.openSettingsModal());
-    settingsBtn.title = 'RPC ID 热覆盖设置';
+    const settingsBtn = this.makeBtn('⚙', 'gcc-btn', () => this.openSettings());
+    settingsBtn.title = t(this.locale, 'panel.settingsTitle');
 
     const closeBtn = this.makeBtn('×', 'gcc-btn gcc-btn-close', () => callbacks.onClose());
-    closeBtn.title = '关闭面板 (Esc)';
+    closeBtn.title = t(this.locale, 'panel.closeTitle');
 
     actions.append(this.reloadBtn, this.stopBtn, settingsBtn, closeBtn);
     header.append(titleWrap, actions);
@@ -371,7 +437,7 @@ export class ChatListPanel {
     this.searchInput = document.createElement('input');
     this.searchInput.type = 'search';
     this.searchInput.className = 'gcc-input';
-    this.searchInput.placeholder = '按标题关键词搜索（150ms 防抖，支持 Shift 连选）...';
+    this.searchInput.placeholder = t(this.locale, 'search.placeholder');
     this.searchInput.addEventListener('input', () => {
       if (this.searchTimer) {
         clearTimeout(this.searchTimer);
@@ -388,7 +454,7 @@ export class ChatListPanel {
     this.regexCheckbox.addEventListener('change', () =>
       callbacks.onRegexToggle(this.regexCheckbox.checked),
     );
-    regexLabel.append(this.regexCheckbox, document.createTextNode('正则'));
+    regexLabel.append(this.regexCheckbox, document.createTextNode(t(this.locale, 'filter.regex')));
     searchRow.append(this.searchInput, regexLabel);
 
     const selRow = document.createElement('div');
@@ -397,9 +463,11 @@ export class ChatListPanel {
     const selBtns = document.createElement('div');
     selBtns.className = 'gcc-sel-btns';
     selBtns.append(
-      this.makeBtn('全选', 'gcc-btn', () => callbacks.onSelectAll()),
-      this.makeBtn('反选', 'gcc-btn', () => callbacks.onInvertSelection()),
-      this.makeBtn('清空', 'gcc-btn', () => callbacks.onClearSelection()),
+      this.makeBtn(t(this.locale, 'select.all'), 'gcc-btn', () => callbacks.onSelectAll()),
+      this.makeBtn(t(this.locale, 'select.invert'), 'gcc-btn', () =>
+        callbacks.onInvertSelection(),
+      ),
+      this.makeBtn(t(this.locale, 'select.clear'), 'gcc-btn', () => callbacks.onClearSelection()),
     );
 
     const pinLabel = document.createElement('label');
@@ -410,7 +478,10 @@ export class ChatListPanel {
     this.protectPinnedCheckbox.addEventListener('change', () =>
       callbacks.onProtectPinnedToggle(this.protectPinnedCheckbox.checked),
     );
-    pinLabel.append(this.protectPinnedCheckbox, document.createTextNode('保护置顶'));
+    pinLabel.append(
+      this.protectPinnedCheckbox,
+      document.createTextNode(t(this.locale, 'filter.protectPinned')),
+    );
 
     selRow.append(selBtns, pinLabel);
     toolbar.append(searchRow, selRow);
@@ -419,13 +490,13 @@ export class ChatListPanel {
     const statusBar = document.createElement('div');
     statusBar.className = 'gcc-status-bar';
     this.statusText = document.createElement('span');
-    this.statusText.textContent = '等待加载全量历史对话...';
-    this.retryBtn = this.makeBtn('重试失败项', 'gcc-btn gcc-btn-danger-soft', () =>
+    this.statusText.textContent = t(this.locale, 'status.waiting');
+    this.retryBtn = this.makeBtn(t(this.locale, 'action.retryFailed'), 'gcc-btn gcc-btn-danger-soft', () =>
       callbacks.onRetryFailed(),
     );
     this.retryBtn.style.display = 'none';
 
-    this.resumeBtn = this.makeBtn('继续加载', 'gcc-btn gcc-btn-primary', () =>
+    this.resumeBtn = this.makeBtn(t(this.locale, 'action.resume'), 'gcc-btn gcc-btn-primary', () =>
       callbacks.onResumeLoad(),
     );
     this.resumeBtn.style.display = 'none';
@@ -442,7 +513,7 @@ export class ChatListPanel {
     this.syncBanner = document.createElement('div');
     this.syncBanner.className = 'gcc-banner gcc-sync hidden';
     this.syncText = document.createElement('span');
-    const syncRefreshBtn = this.makeBtn('一键刷新同步侧栏', 'gcc-btn', () =>
+    const syncRefreshBtn = this.makeBtn(t(this.locale, 'banner.refresh'), 'gcc-btn', () =>
       callbacks.onRefreshSidebar(),
     );
     this.syncBanner.append(this.syncText, syncRefreshBtn);
@@ -456,26 +527,31 @@ export class ChatListPanel {
     footer.className = 'gcc-footer';
     this.selectedCountEl = document.createElement('span');
     this.selectedCountEl.className = 'gcc-footer-left';
-    this.selectedCountEl.textContent = '已选 0 条';
+    this.selectedCountEl.textContent = t(this.locale, 'footer.selected', { count: 0 });
 
     const footerActions = document.createElement('div');
     footerActions.className = 'gcc-footer-actions';
-    this.exportBtn = this.makeBtn('导出 MD', 'gcc-btn', () => callbacks.onExportOnly());
-    this.exportDeleteBtn = this.makeBtn('导出并删除', 'gcc-btn gcc-btn-primary', () =>
-      callbacks.onExportAndDelete(),
+    this.exportBtn = this.makeBtn(t(this.locale, 'footer.exportOnly'), 'gcc-btn', () =>
+      callbacks.onExportOnly(),
     );
-    this.deleteBtn = this.makeBtn('批量删除', 'gcc-btn gcc-btn-danger', () =>
+    this.exportDeleteBtn = this.makeBtn(
+      t(this.locale, 'footer.exportDelete'),
+      'gcc-btn gcc-btn-primary',
+      () => callbacks.onExportAndDelete(),
+    );
+    this.deleteBtn = this.makeBtn(t(this.locale, 'footer.delete'), 'gcc-btn gcc-btn-danger', () =>
       callbacks.onDeleteSelected(),
     );
     footerActions.append(this.exportBtn, this.exportDeleteBtn, this.deleteBtn);
     footer.append(this.selectedCountEl, footerActions);
 
-    // Modal overlay
-    this.modalBackdrop = document.createElement('div');
-    this.modalBackdrop.className = 'gcc-modal-backdrop hidden';
-    this.modalBox = document.createElement('div');
-    this.modalBox.className = 'gcc-modal';
-    this.modalBackdrop.appendChild(this.modalBox);
+    // Floating button (toggle)
+    this.floatBtn = document.createElement('button');
+    this.floatBtn.type = 'button';
+    this.floatBtn.className = 'gcc-float-btn';
+    this.floatBtn.textContent = '⚙';
+    this.floatBtn.setAttribute('aria-label', t(this.locale, 'panel.title'));
+    this.floatBtn.addEventListener('click', () => callbacks.onTogglePanel());
 
     this.drawer.append(
       header,
@@ -486,11 +562,48 @@ export class ChatListPanel {
       this.syncBanner,
       this.listEl,
       footer,
-      this.modalBackdrop,
     );
-    shadow.appendChild(this.drawer);
+    shadow.append(this.drawer, this.floatBtn);
     document.documentElement.appendChild(this.host);
+
+    // Modals
+    this.confirmModal = new ConfirmModal(shadow);
+    this.settingsDrawer = new SettingsDrawer(shadow, {
+      getLocale: () => this.locale,
+      getSavedLocale: () => this.callbacks.onGetSavedLocale(),
+      getShowFloatingButton: () => this.callbacks.onGetShowFloatingButton(),
+      onSaveLocale: (locale) => this.callbacks.onSaveLocale(locale),
+      onToggleFloatingButton: (show) => this.callbacks.onToggleFloatingButton(show),
+      onSaveRpcConfig: (cfg) => this.callbacks.onSaveRpcConfig(cfg),
+      onGetRpcConfig: () => this.callbacks.onGetRpcConfig(),
+      onClose: () => {
+        /* focus is restored by the drawer */
+      },
+    });
+
     this.updateSelectionSummary(0, false);
+  }
+
+  public getLocale(): Locale {
+    return this.locale;
+  }
+
+  public setLocale(locale: Locale): void {
+    if (this.locale === locale) {
+      return;
+    }
+    this.locale = locale;
+    this.drawer.setAttribute('aria-label', t(locale, 'panel.title'));
+    this.reloadBtn.textContent = t(locale, 'action.reload');
+    this.stopBtn.textContent = t(locale, 'action.stop');
+    this.resumeBtn.textContent = t(locale, 'action.resume');
+    this.retryBtn.textContent = t(locale, 'action.retryFailed');
+    this.searchInput.placeholder = t(locale, 'search.placeholder');
+    this.selectedCountEl.textContent = t(locale, 'footer.selected', { count: this.selectedCount });
+    this.exportBtn.textContent = t(locale, 'footer.exportOnly');
+    this.exportDeleteBtn.textContent = t(locale, 'footer.exportDelete');
+    this.deleteBtn.textContent = t(locale, 'footer.delete');
+    this.floatBtn.setAttribute('aria-label', t(locale, 'panel.title'));
   }
 
   public isVisible(): boolean {
@@ -498,22 +611,36 @@ export class ChatListPanel {
   }
 
   public isModalOpen(): boolean {
-    return this.modalOpen;
+    return this.confirmModal.isOpen() || this.settingsDrawer.isOpen();
   }
 
   public show(): void {
     this.visible = true;
     this.drawer.classList.remove('hidden');
+    this.setFloatingButtonVisible(false);
   }
 
   public hide(): void {
     this.closeModal();
     this.visible = false;
     this.drawer.classList.add('hidden');
+    if (this.callbacks.onGetShowFloatingButton()) {
+      this.setFloatingButtonVisible(true);
+    }
+  }
+
+  public setFloatingButtonVisible(visible: boolean): void {
+    this.floatBtn.classList.toggle('visible', visible);
   }
 
   public setAccountPath(accountPath: string): void {
     this.accountPath = accountPath;
+    if (accountPath) {
+      this.accountBadge.textContent = accountPathLabel(accountPath, t(this.locale, 'confirm.accountDefault'));
+      this.accountBadge.classList.remove('hidden');
+    } else {
+      this.accountBadge.classList.add('hidden');
+    }
   }
 
   public setBusy(busy: boolean, message: string): void {
@@ -545,7 +672,7 @@ export class ChatListPanel {
 
   public setRetryFailedCount(count: number): void {
     if (count > 0) {
-      this.retryBtn.textContent = `重试失败项 (${count})`;
+      this.retryBtn.textContent = t(this.locale, 'action.retryFailedCount', { count });
       this.retryBtn.style.display = 'inline-block';
     } else {
       this.retryBtn.style.display = 'none';
@@ -557,7 +684,8 @@ export class ChatListPanel {
   }
 
   public updateSelectionSummary(selectedCount: number, busy: boolean): void {
-    this.selectedCountEl.textContent = `已选 ${selectedCount} 条`;
+    this.selectedCount = selectedCount;
+    this.selectedCountEl.textContent = t(this.locale, 'footer.selected', { count: selectedCount });
     const disabled = busy || selectedCount === 0;
     this.exportBtn.disabled = disabled;
     this.exportDeleteBtn.disabled = disabled;
@@ -574,8 +702,8 @@ export class ChatListPanel {
   }): void {
     this.countBadge.textContent =
       params.visibleCount === params.totalCount
-        ? `${params.totalCount} 条`
-        : `${params.visibleCount} / ${params.totalCount} 条`;
+        ? `${params.totalCount}`
+        : `${params.visibleCount}/${params.totalCount}`;
 
     this.listEl.textContent = '';
 
@@ -583,7 +711,7 @@ export class ChatListPanel {
       const empty = document.createElement('li');
       empty.className = 'gcc-empty';
       empty.textContent =
-        params.totalCount === 0 ? '当前未加载到对话记录。' : '没有匹配当前筛选条件的对话。';
+        params.totalCount === 0 ? t(this.locale, 'list.empty') : t(this.locale, 'list.noMatch');
       this.listEl.appendChild(empty);
       return;
     }
@@ -600,7 +728,7 @@ export class ChatListPanel {
       moreLi.className = 'gcc-more-wrap';
       const remaining = params.visibleCount - params.items.length;
       moreLi.appendChild(
-        this.makeBtn(`展开更多（剩余 ${remaining} 条）`, 'gcc-btn', () =>
+        this.makeBtn(t(this.locale, 'list.loadMore', { remaining }), 'gcc-btn', () =>
           this.callbacks.onLoadMoreWindow(),
         ),
       );
@@ -610,134 +738,36 @@ export class ChatListPanel {
     this.listEl.appendChild(fragment);
   }
 
-  public openConfirmModal(opts: ConfirmModalOptions): void {
-    this.closeModal();
-    this.modalOpen = true;
-    this.modalBox.textContent = '';
-
-    const heading = document.createElement('h3');
-    heading.textContent = opts.title;
-
-    const desc = document.createElement('p');
-    desc.textContent = opts.description;
-
-    const preview = document.createElement('ol');
-    preview.className = 'gcc-preview-list';
-    const previewItems = opts.items.slice(0, 8);
-    for (const item of previewItems) {
-      const li = document.createElement('li');
-      li.textContent = item.isPinned ? `[已置顶] ${item.title}` : item.title;
-      preview.appendChild(li);
-    }
-    if (opts.items.length > 8) {
-      const more = document.createElement('li');
-      more.textContent = `……以及其余 ${opts.items.length - 8} 条对话`;
-      preview.appendChild(more);
-    }
-
-    const actions = document.createElement('div');
-    actions.className = 'gcc-modal-actions';
-    const cancelBtn = this.makeBtn('取消 (Esc)', 'gcc-btn', () => this.closeModal());
-    const confirmBtn = this.makeBtn(opts.confirmLabel, 'gcc-btn gcc-btn-danger', () => {
-      this.closeModal();
-      opts.onConfirm();
-    });
-
-    this.modalBox.append(heading, desc, preview);
-
-    if (opts.highRisk) {
-      const guardBox = document.createElement('div');
-      guardBox.className = 'gcc-field';
-      const guardHint = document.createElement('p');
-      guardHint.textContent = `高危操作保护（>=20 条或含置顶）：请等待 3 秒冷却，或直接输入待删数量 ${opts.items.length} 解锁。`;
-
-      const countInput = document.createElement('input');
-      countInput.type = 'text';
-      countInput.className = 'gcc-input';
-      countInput.placeholder = `输入 ${opts.items.length} 立即解锁`;
-
-      let remainingSec = 3;
-      confirmBtn.disabled = true;
-      confirmBtn.textContent = `${opts.confirmLabel} (${remainingSec}s)`;
-
-      const unlock = (): void => {
-        if (this.cooldownTimer) {
-          clearInterval(this.cooldownTimer);
-          this.cooldownTimer = null;
-        }
-        confirmBtn.disabled = false;
-        confirmBtn.textContent = opts.confirmLabel;
-      };
-
-      countInput.addEventListener('input', () => {
-        if (countInput.value.trim() === String(opts.items.length)) {
-          unlock();
-        }
-      });
-
-      this.cooldownTimer = setInterval(() => {
-        remainingSec -= 1;
-        if (remainingSec <= 0) {
-          unlock();
-        } else {
-          confirmBtn.textContent = `${opts.confirmLabel} (${remainingSec}s)`;
-        }
-      }, 1000);
-
-      guardBox.append(guardHint, countInput);
-      this.modalBox.appendChild(guardBox);
-    }
-
-    actions.append(cancelBtn, confirmBtn);
-    this.modalBox.appendChild(actions);
-    this.modalBackdrop.classList.remove('hidden');
+  public openConfirmModal(opts: PanelConfirmOptions): void {
+    this.settingsDrawer.close();
+    const full: ConfirmModalOptions = {
+      locale: this.locale,
+      title: opts.title,
+      description: opts.description,
+      items: opts.items,
+      highRisk: opts.highRisk,
+      confirmLabel: opts.confirmLabel,
+      accountPath: this.accountPath,
+      onConfirm: opts.onConfirm,
+      onClose: () => {
+        /* focus restored by modal */
+      },
+    };
+    this.confirmModal.open(full);
   }
 
-  public openSettingsModal(): void {
-    this.closeModal();
-    this.modalOpen = true;
-    this.modalBox.textContent = '';
-
-    const cfg = this.callbacks.onGetRpcConfig();
-    const heading = document.createElement('h3');
-    heading.textContent = 'RPC ID 热覆盖设置';
-    const desc = document.createElement('p');
-    desc.textContent =
-      '若未来 Google 变更 batchexecute 接口 ID，可在此热覆盖（严格校验 5–8 位字母数字，留空恢复默认）。';
-
-    const listInput = this.makeField('对话列表 (默认 MaZiqc)', cfg.listChats);
-    const readInput = this.makeField('读取对话 (默认 hNvQHb)', cfg.readChat);
-    const delInput = this.makeField('删除对话 (默认 GzXR5e)', cfg.deleteChat);
-
-    const actions = document.createElement('div');
-    actions.className = 'gcc-modal-actions';
-    const cancelBtn = this.makeBtn('取消', 'gcc-btn', () => this.closeModal());
-    const resetBtn = this.makeBtn('恢复默认', 'gcc-btn', () => {
-      this.callbacks.onSaveRpcConfig({});
-      this.closeModal();
-    });
-    const saveBtn = this.makeBtn('保存', 'gcc-btn gcc-btn-primary', () => {
-      this.callbacks.onSaveRpcConfig({
-        listChats: listInput.input.value.trim(),
-        readChat: readInput.input.value.trim(),
-        deleteChat: delInput.input.value.trim(),
-      });
-      this.closeModal();
-    });
-
-    actions.append(cancelBtn, resetBtn, saveBtn);
-    this.modalBox.append(heading, desc, listInput.wrap, readInput.wrap, delInput.wrap, actions);
-    this.modalBackdrop.classList.remove('hidden');
+  public openSettings(): void {
+    this.confirmModal.close();
+    this.settingsDrawer.open();
   }
 
   public closeModal(): void {
-    if (this.cooldownTimer) {
-      clearInterval(this.cooldownTimer);
-      this.cooldownTimer = null;
+    if (this.confirmModal.isOpen()) {
+      this.confirmModal.close();
     }
-    this.modalOpen = false;
-    this.modalBackdrop.classList.add('hidden');
-    this.modalBox.textContent = '';
+    if (this.settingsDrawer.isOpen()) {
+      this.settingsDrawer.close();
+    }
   }
 
   private createChatRow(
@@ -753,7 +783,9 @@ export class ChatListPanel {
     checkbox.className = 'gcc-item-checkbox';
     checkbox.checked = selected;
     checkbox.disabled = !selectable;
-    checkbox.title = selectable ? '勾选对话（按住 Shift 可区间连选）' : '置顶对话已锁定保护';
+    checkbox.title = selectable
+      ? t(this.locale, 'item.selectableTitle')
+      : t(this.locale, 'item.lockedTitle');
     checkbox.addEventListener('click', (event: MouseEvent) => {
       this.callbacks.onToggleSelect(item.chatId, event.shiftKey);
     });
@@ -766,7 +798,7 @@ export class ChatListPanel {
 
     const link = document.createElement('a');
     link.className = 'gcc-item-title';
-    link.textContent = item.title;
+    link.textContent = item.title || t(this.locale, 'item.untitled');
     link.href = `${this.accountPath}/app/${encodeURIComponent(item.chatId.replace(/^c_/, ''))}`;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
@@ -775,13 +807,15 @@ export class ChatListPanel {
     if (item.isPinned) {
       const pin = document.createElement('span');
       pin.className = 'gcc-pin-tag';
-      pin.textContent = item.pinnedUncertain ? '置顶保护(异常格式)' : '已置顶';
+      pin.textContent = item.pinnedUncertain
+        ? t(this.locale, 'item.pinnedUncertain')
+        : t(this.locale, 'item.pinned');
       top.appendChild(pin);
     }
 
     const meta = document.createElement('div');
     meta.className = 'gcc-item-meta';
-    meta.textContent = formatTimestamp(item.updatedAt);
+    meta.textContent = formatTimestamp(item.updatedAt, this.locale);
 
     body.append(top, meta);
     li.append(checkbox, body);
@@ -796,27 +830,11 @@ export class ChatListPanel {
     btn.addEventListener('click', onClick);
     return btn;
   }
-
-  private makeField(
-    labelText: string,
-    initialValue: string,
-  ): { wrap: HTMLLabelElement; input: HTMLInputElement } {
-    const wrap = document.createElement('label');
-    wrap.className = 'gcc-field';
-    const span = document.createElement('span');
-    span.textContent = labelText;
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'gcc-input';
-    input.value = initialValue;
-    wrap.append(span, input);
-    return { wrap, input };
-  }
 }
 
-function formatTimestamp(ms: number): string {
+function formatTimestamp(ms: number, locale: Locale): string {
   if (!ms || !Number.isFinite(ms)) {
-    return '时间未知';
+    return t(locale, 'time.unknown');
   }
   const d = new Date(ms);
   const pad = (n: number): string => String(n).padStart(2, '0');
