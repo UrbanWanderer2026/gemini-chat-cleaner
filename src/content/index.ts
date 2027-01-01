@@ -1,17 +1,56 @@
 import { callGeminiRpc, ensureMainWorldReady } from '../bridge/client';
+import {
+  exportChatsToZip,
+  LARGE_EXPORT_WARNING_THRESHOLD,
+  runExportAndDelete,
+  triggerZipDownload,
+} from '../exporter/exportAndDelete';
+import { isHighRiskDeleteBatch, runDeleteQueue } from '../protocol/deleteChat';
 import { fetchAllChats } from '../protocol/listChats';
+import { FilterSelectionStore } from '../selection/filterStore';
 import { isTogglePanelMessage } from '../shared/bridgeGuards';
+import {
+  loadRpcConfigFromStorage,
+  saveRpcConfigToStorage,
+  type RpcIdConfig,
+} from '../shared/rpcConfig';
 import { RpcError, type ChatItem } from '../shared/types';
 import { ChatListPanel } from '../ui/panel';
 
+const WINDOW_STEP = 60;
+
+const store = new FilterSelectionStore();
 let panel: ChatListPanel | null = null;
-let currentAbortController: AbortController | null = null;
-let loadedItems: ChatItem[] = [];
+let activeAbortController: AbortController | null = null;
 let hasLoadedOnce = false;
+let windowLimit = WINDOW_STEP;
+let lastFailedDeleteItems: ChatItem[] = [];
 
 function isContextInvalidatedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes('Extension context invalidated');
+}
+
+function getRpcConfig(): RpcIdConfig {
+  return loadRpcConfigFromStorage(window.localStorage);
+}
+
+function renderListView(): void {
+  const ui = getOrCreatePanel();
+  const win = store.getWindowSlice(0, windowLimit);
+  ui.renderWindow({
+    items: win.items,
+    totalCount: store.getAllItems().length,
+    visibleCount: win.total,
+    hasMore: win.hasMore,
+    isSelected: (id) => store.isSelected(id),
+    isSelectable: (item) => store.isSelectable(item),
+  });
+  ui.updateSelectionSummary(store.getSelectedCount(), activeAbortController !== null);
+  const regexErr = store.getRegexError();
+  if (regexErr) {
+    ui.setError(`正则表达式错误：${regexErr}`);
+  }
 }
 
 function getOrCreatePanel(): ChatListPanel {
@@ -23,13 +62,122 @@ function getOrCreatePanel(): ChatListPanel {
     onReload: () => {
       void startLoadingChats();
     },
-    onStopLoading: () => {
-      currentAbortController?.abort();
+    onStopTask: () => {
+      activeAbortController?.abort();
     },
     onClose: () => {
-      currentAbortController?.abort();
+      activeAbortController?.abort();
       panel?.hide();
     },
+    onSearchChange: (query) => {
+      windowLimit = WINDOW_STEP;
+      store.setQuery(query);
+      if (!store.getRegexError()) {
+        panel?.setError(null);
+      }
+      renderListView();
+    },
+    onRegexToggle: (useRegex) => {
+      windowLimit = WINDOW_STEP;
+      store.setUseRegex(useRegex);
+      if (!store.getRegexError()) {
+        panel?.setError(null);
+      }
+      renderListView();
+    },
+    onProtectPinnedToggle: (protect) => {
+      store.setProtectPinned(protect);
+      renderListView();
+    },
+    onToggleSelect: (chatId, shiftKey) => {
+      store.selectWithShift(chatId, shiftKey);
+      renderListView();
+    },
+    onSelectAll: () => {
+      store.selectAllVisible();
+      renderListView();
+    },
+    onInvertSelection: () => {
+      store.invertVisibleSelection();
+      renderListView();
+    },
+    onClearSelection: () => {
+      store.clearSelection();
+      renderListView();
+    },
+    onLoadMoreWindow: () => {
+      windowLimit += WINDOW_STEP;
+      renderListView();
+    },
+    onExportOnly: () => {
+      const selected = store.getSelectedItems();
+      if (selected.length === 0) {
+        return;
+      }
+      if (selected.length > LARGE_EXPORT_WARNING_THRESHOLD) {
+        panel?.openConfirmModal({
+          title: `大批量导出提醒（${selected.length} 条）`,
+          description: `一次导出超过 ${LARGE_EXPORT_WARNING_THRESHOLD} 条对话会占用较多浏览器内存并需要数十秒限流拉取，建议确认后继续。`,
+          items: selected,
+          highRisk: false,
+          confirmLabel: '继续导出 ZIP',
+          onConfirm: () => {
+            void startExportOnly(selected);
+          },
+        });
+      } else {
+        void startExportOnly(selected);
+      }
+    },
+    onExportAndDelete: () => {
+      const selected = store.getSelectedItems();
+      if (selected.length === 0) {
+        return;
+      }
+      const highRisk = isHighRiskDeleteBatch(selected);
+      const memNote =
+        selected.length > LARGE_EXPORT_WARNING_THRESHOLD
+          ? `（已超 ${LARGE_EXPORT_WARNING_THRESHOLD} 条，导出将占用较多内存）`
+          : '';
+      panel?.openConfirmModal({
+        title: `确认导出并永久删除 ${selected.length} 条对话`,
+        description: `将先逐条导出为 Markdown ZIP 下载备份${memNote}；若导出过程中任一条失败，将自动阻断删除。删除后不可撤销。`,
+        items: selected,
+        highRisk,
+        confirmLabel: '确认导出并删除',
+        onConfirm: () => {
+          void startExportAndDelete(selected);
+        },
+      });
+    },
+    onDeleteSelected: () => {
+      const selected = store.getSelectedItems();
+      if (selected.length === 0) {
+        return;
+      }
+      panel?.openConfirmModal({
+        title: `确认永久删除 ${selected.length} 条对话`,
+        description: '此操作会通过 Gemini 底层接口永久删除所选对话，无回收站且无法撤销。',
+        items: selected,
+        highRisk: isHighRiskDeleteBatch(selected),
+        confirmLabel: '确认永久删除',
+        onConfirm: () => {
+          void startDeleteBatch(selected);
+        },
+      });
+    },
+    onRetryFailed: () => {
+      if (lastFailedDeleteItems.length === 0) {
+        return;
+      }
+      const retryBatch = lastFailedDeleteItems.slice();
+      void startDeleteBatch(retryBatch);
+    },
+    onRefreshSidebar: () => {
+      window.location.reload();
+    },
+    onSaveRpcConfig: (overrides) => saveRpcConfigToStorage(window.localStorage, overrides),
+    onGetRpcConfig: () => getRpcConfig(),
   });
 
   return panel;
@@ -37,16 +185,18 @@ function getOrCreatePanel(): ChatListPanel {
 
 async function startLoadingChats(): Promise<void> {
   const ui = getOrCreatePanel();
-  currentAbortController?.abort();
+  activeAbortController?.abort();
   const controller = new AbortController();
-  currentAbortController = controller;
+  activeAbortController = controller;
+  const isStale = (): boolean => activeAbortController !== controller;
 
-  const isStale = (): boolean => currentAbortController !== controller;
-
-  loadedItems = [];
+  windowLimit = WINDOW_STEP;
+  store.setItems([]);
   ui.setError(null);
-  ui.renderItems([]);
-  ui.setLoading(true, '正在与页面主世界建立 PING/PONG 桥接...');
+  ui.setSyncBanner(null);
+  ui.setRetryFailedCount(0);
+  renderListView();
+  ui.setBusy(true, '正在与页面主世界建立 PING/PONG 桥接...');
 
   try {
     const handshake = await ensureMainWorldReady();
@@ -55,7 +205,6 @@ async function startLoadingChats(): Promise<void> {
     }
 
     ui.setAccountPath(handshake.accountPath);
-
     if (!handshake.hasCredentials) {
       throw new RpcError(
         'MISSING_CREDENTIALS',
@@ -63,9 +212,12 @@ async function startLoadingChats(): Promise<void> {
       );
     }
 
-    ui.setLoading(true, '已连接，正在分页拉取全量对话...');
+    ui.setBusy(true, '已连接，正在分页拉取全量对话...');
+    const cfg = getRpcConfig();
+    let accumulated: ChatItem[] = [];
 
     const result = await fetchAllChats(callGeminiRpc, {
+      rpcId: cfg.listChats,
       pageSize: 50,
       minDelayMs: 150,
       maxDelayMs: 250,
@@ -75,13 +227,11 @@ async function startLoadingChats(): Promise<void> {
           return;
         }
         if (batch.length > 0) {
-          loadedItems = loadedItems.concat(batch);
-          ui.renderItems(loadedItems);
+          accumulated = accumulated.concat(batch);
+          store.setItems(accumulated);
+          renderListView();
         }
-        ui.setLoading(
-          true,
-          `正在加载：已拉取 ${loadedCount} 条（第 ${pageCount} 页）...`,
-        );
+        ui.setBusy(true, `正在加载：已拉取 ${loadedCount} 条（第 ${pageCount} 页）...`);
       },
     });
 
@@ -89,63 +239,298 @@ async function startLoadingChats(): Promise<void> {
       return;
     }
 
-    loadedItems = result.items;
-    ui.renderItems(loadedItems);
-
+    store.setItems(result.items);
     if (result.stopReason === 'completed') {
       hasLoadedOnce = true;
-      ui.setLoading(
-        false,
-        `全量加载完成：共 ${result.items.length} 条对话（${result.pageCount} 页）`,
-      );
+      ui.setBusy(false, `全量加载完成：共 ${result.items.length} 条对话（${result.pageCount} 页）`);
     } else if (result.stopReason === 'max_pages') {
-      ui.setLoading(
-        false,
-        `已触发最大页数保护（${result.pageCount} 页）：当前展示 ${result.items.length} 条`,
-      );
+      ui.setBusy(false, `已触发最大页数保护（${result.pageCount} 页）：展示 ${result.items.length} 条`);
     } else if (result.stopReason === 'cursor_loop') {
-      ui.setLoading(
-        false,
-        `检测到重复分页游标并已中止：当前展示 ${result.items.length} 条`,
-      );
+      ui.setBusy(false, `检测到重复游标并中止：展示 ${result.items.length} 条`);
     } else {
-      ui.setLoading(
-        false,
-        `已停止加载：当前保留 ${result.items.length} 条（共 ${result.pageCount} 页）`,
-      );
+      ui.setBusy(false, `已停止加载：当前保留 ${result.items.length} 条（${result.pageCount} 页）`);
     }
   } catch (err) {
     if (isStale()) {
       return;
     }
-    if (isContextInvalidatedError(err)) {
-      ui.setError('扩展已更新或重载（Extension context invalidated），请刷新当前 Gemini 页面。');
-    } else if (err instanceof RpcError) {
-      ui.setError(err.message);
-    } else {
-      const msg = err instanceof Error ? err.message : String(err);
-      ui.setError(`加载失败：${msg}`);
-    }
-    ui.setLoading(false, '加载中断');
+    handleError(ui, err);
+    ui.setBusy(false, '加载中断');
   } finally {
-    if (currentAbortController === controller) {
-      currentAbortController = null;
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+      renderListView();
     }
+  }
+}
+
+async function startDeleteBatch(items: ChatItem[]): Promise<void> {
+  const ui = getOrCreatePanel();
+  activeAbortController?.abort();
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const isStale = (): boolean => activeAbortController !== controller;
+
+  lastFailedDeleteItems = [];
+  ui.setError(null);
+  ui.setRetryFailedCount(0);
+  ui.setBusy(true, `准备限流删除 ${items.length} 条对话（按 Esc 可随时中止）...`);
+  ui.updateSelectionSummary(store.getSelectedCount(), true);
+
+  try {
+    const cfg = getRpcConfig();
+    const res = await runDeleteQueue(items, callGeminiRpc, {
+      rpcId: cfg.deleteChat,
+      minDelayMs: 300,
+      maxDelayMs: 600,
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (!isStale()) {
+          ui.setBusy(
+            true,
+            `正在删除：成功 ${p.completed} / 失败 ${p.failed} / 共 ${p.total}（按 Esc 中止）`,
+          );
+        }
+      },
+    });
+
+    if (isStale()) {
+      return;
+    }
+
+    applyDeleteOutcome(ui, res.succeeded.map((s) => s.item), res.failed, res.aborted);
+  } catch (err) {
+    if (!isStale()) {
+      handleError(ui, err);
+      ui.setBusy(false, '删除中断');
+    }
+  } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+      renderListView();
+    }
+  }
+}
+
+async function startExportOnly(items: ChatItem[]): Promise<void> {
+  const ui = getOrCreatePanel();
+  activeAbortController?.abort();
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const isStale = (): boolean => activeAbortController !== controller;
+
+  ui.setError(null);
+  ui.setBusy(true, `正在限流导出 ${items.length} 条对话为 Markdown ZIP（按 Esc 中止）...`);
+  ui.updateSelectionSummary(store.getSelectedCount(), true);
+
+  try {
+    const cfg = getRpcConfig();
+    const res = await exportChatsToZip(items, callGeminiRpc, {
+      readRpcId: cfg.readChat,
+      minDelayMs: 200,
+      maxDelayMs: 400,
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (!isStale()) {
+          ui.setBusy(
+            true,
+            `正在导出：已完成 ${p.completed} / 失败 ${p.failed} / 共 ${p.total}（按 Esc 中止）`,
+          );
+        }
+      },
+    });
+
+    if (isStale()) {
+      return;
+    }
+
+    if (res.fileCount > 0) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      triggerZipDownload(res.zipBytes, `gemini-chats-backup-${stamp}.zip`);
+    }
+
+    if (res.aborted) {
+      ui.setBusy(false, `导出已中止（已打包 ${res.fileCount} 条）`);
+    } else if (res.failed.length > 0) {
+      ui.setError(`有 ${res.failed.length} 条对话导出失败，其余 ${res.fileCount} 条已打包下载。`);
+      ui.setBusy(false, `导出部分完成：成功 ${res.fileCount} / 失败 ${res.failed.length}`);
+    } else {
+      ui.setBusy(false, `导出完成：共 ${res.fileCount} 条 Markdown 已打包下载`);
+    }
+  } catch (err) {
+    if (!isStale()) {
+      handleError(ui, err);
+      ui.setBusy(false, '导出中断');
+    }
+  } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+      renderListView();
+    }
+  }
+}
+
+async function startExportAndDelete(items: ChatItem[]): Promise<void> {
+  const ui = getOrCreatePanel();
+  activeAbortController?.abort();
+  const controller = new AbortController();
+  activeAbortController = controller;
+  const isStale = (): boolean => activeAbortController !== controller;
+
+  lastFailedDeleteItems = [];
+  ui.setError(null);
+  ui.setRetryFailedCount(0);
+  ui.setBusy(true, `阶段 1/2：正在导出 ${items.length} 条对话（失败将自动阻断删除）...`);
+  ui.updateSelectionSummary(store.getSelectedCount(), true);
+
+  try {
+    const cfg = getRpcConfig();
+    const res = await runExportAndDelete(items, callGeminiRpc, {
+      readRpcId: cfg.readChat,
+      deleteRpcId: cfg.deleteChat,
+      exportMinDelayMs: 200,
+      exportMaxDelayMs: 400,
+      deleteMinDelayMs: 300,
+      deleteMaxDelayMs: 600,
+      signal: controller.signal,
+      onExportProgress: (p) => {
+        if (!isStale()) {
+          ui.setBusy(true, `阶段 1/2 导出中：${p.completed}/${p.total}（失败 ${p.failed}）`);
+        }
+      },
+      onZipReady: (zipBytes, filename) => {
+        triggerZipDownload(zipBytes, filename);
+      },
+      onDeleteProgress: (p) => {
+        if (!isStale()) {
+          ui.setBusy(true, `阶段 2/2 删除中：成功 ${p.completed}/${p.total}（失败 ${p.failed}）`);
+        }
+      },
+    });
+
+    if (isStale()) {
+      return;
+    }
+
+    if (res.blockedDeletionDueToExportFailure) {
+      ui.setError(
+        res.exportResult.aborted
+          ? '导出阶段已被用户中止，已自动阻断删除操作（零条对话被删）。'
+          : `导出阶段有 ${res.exportResult.failed.length} 条失败，已自动阻断删除操作以防数据丢失。`,
+      );
+      ui.setBusy(false, '已阻断删除（导出未全部成功）');
+      return;
+    }
+
+    if (res.deleteResult) {
+      applyDeleteOutcome(
+        ui,
+        res.deleteResult.succeeded.map((s) => s.item),
+        res.deleteResult.failed,
+        res.deleteResult.aborted,
+      );
+    }
+  } catch (err) {
+    if (!isStale()) {
+      handleError(ui, err);
+      ui.setBusy(false, '导出并删除中断');
+    }
+  } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+      renderListView();
+    }
+  }
+}
+
+function applyDeleteOutcome(
+  ui: ChatListPanel,
+  succeededItems: ChatItem[],
+  failedEntries: Array<{ item: ChatItem; error: Error }>,
+  aborted: boolean,
+): void {
+  const deletedIds = new Set(succeededItems.map((i) => i.chatId));
+  store.removeItemsByIds(deletedIds);
+
+  lastFailedDeleteItems = failedEntries.map((f) => f.item);
+  ui.setRetryFailedCount(lastFailedDeleteItems.length);
+
+  if (failedEntries.length > 0) {
+    const firstErr = failedEntries[0].error.message;
+    ui.setError(`有 ${failedEntries.length} 条删除失败（首个错误：${firstErr}），可点击「重试失败项」。`);
+  }
+
+  if (succeededItems.length > 0) {
+    const currentPath = window.location.pathname;
+    const deletedCurrent = succeededItems.some((item) =>
+      currentPath.includes(item.chatId.replace(/^c_/, '')),
+    );
+    ui.setSyncBanner(
+      deletedCurrent
+        ? `已删除 ${succeededItems.length} 条（含当前打开会话）。为保护草稿未自动刷新，建议同步侧栏。`
+        : `已删除 ${succeededItems.length} 条。为保护未发送草稿未自动刷新页面，可按需同步侧栏。`,
+    );
+  }
+
+  const prefix = aborted ? '删除已中止' : '删除完成';
+  ui.setBusy(false, `${prefix}：成功 ${succeededItems.length} 条，失败 ${failedEntries.length} 条`);
+}
+
+function handleError(ui: ChatListPanel, err: unknown): void {
+  if (isContextInvalidatedError(err)) {
+    ui.setError('扩展已更新或重载（Extension context invalidated），请刷新当前 Gemini 页面。');
+  } else if (err instanceof RpcError) {
+    ui.setError(err.message);
+  } else {
+    const msg = err instanceof Error ? err.message : String(err);
+    ui.setError(`操作失败：${msg}`);
   }
 }
 
 function handleTogglePanel(): void {
   const ui = getOrCreatePanel();
   if (ui.isVisible()) {
-    currentAbortController?.abort();
+    activeAbortController?.abort();
     ui.hide();
     return;
   }
-
   ui.show();
   if (!hasLoadedOnce) {
     void startLoadingChats();
   }
+}
+
+/**
+ * Esc priority stack (PLAN V1.2 §1.6):
+ * 1. Abort running queue
+ * 2. Close open confirmation / settings modal
+ * 3. Hide panel
+ */
+function registerEscPriorityStack(): void {
+  window.addEventListener(
+    'keydown',
+    (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !panel || !panel.isVisible()) {
+        return;
+      }
+
+      if (activeAbortController) {
+        event.preventDefault();
+        activeAbortController.abort();
+        return;
+      }
+
+      if (panel.isModalOpen()) {
+        event.preventDefault();
+        panel.closeModal();
+        return;
+      }
+
+      event.preventDefault();
+      panel.hide();
+    },
+    true,
+  );
 }
 
 function registerRuntimeListener(): void {
@@ -168,4 +553,5 @@ function registerRuntimeListener(): void {
   }
 }
 
+registerEscPriorityStack();
 registerRuntimeListener();
