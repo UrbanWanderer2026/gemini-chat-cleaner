@@ -1,6 +1,6 @@
 import {
-  DEFAULT_RPC_IDS,
   RpcError,
+  SLICE1_RPC_IDS,
   type ChatItem,
   type ListChatsPage,
 } from '../shared/types';
@@ -21,7 +21,22 @@ export interface FetchAllChatsResult {
   items: ChatItem[];
   pageCount: number;
   stoppedEarly: boolean;
+  stopReason: 'completed' | 'aborted' | 'max_pages' | 'cursor_loop';
 }
+
+/** Gate 0 verified MaZiqc response indices. */
+const MAZIQC_TOP_INDEX = {
+  NEXT_CURSOR: 1,
+  ITEMS: 2,
+} as const;
+
+const MAZIQC_ITEM_INDEX = {
+  CHAT_ID: 0,
+  TITLE: 1,
+  UPDATED_AT_TUPLE: 5,
+  CHAT_TYPE: 9,
+  PINNED_MARKER: 10,
+} as const;
 
 /**
  * Builds the MaZiqc request payload verified in Gate 0.
@@ -34,24 +49,17 @@ export function buildListChatsPayload(
 }
 
 /**
- * Parses a single MaZiqc page using the Gate 0 verified array schema:
- * - topArr[1]: nextCursor (string | null)
- * - topArr[2]: items array
- *   - item[0]: chatId ("c_...")
- *   - item[1]: title
- *   - item[5]: [epochSeconds, nanos]
- *   - item[9]: chatType (2 = normal chat)
- *   - item[10]: optional pinned marker (Fail-Safe locked on unexpected format)
+ * Parses a single MaZiqc page using the Gate 0 verified array schema.
  */
 export function parseListChatsPage(topArr: unknown): ListChatsPage {
   if (!Array.isArray(topArr)) {
     throw new RpcError('PARSE_ERROR', 'MaZiqc 响应顶层结构不是数组。');
   }
 
-  const rawCursor = topArr[1];
+  const rawCursor = topArr[MAZIQC_TOP_INDEX.NEXT_CURSOR];
   const nextCursor = typeof rawCursor === 'string' && rawCursor.length > 0 ? rawCursor : null;
 
-  const rawItems = topArr[2];
+  const rawItems = topArr[MAZIQC_TOP_INDEX.ITEMS];
   if (rawItems === null || rawItems === undefined) {
     return { items: [], nextCursor };
   }
@@ -65,17 +73,21 @@ export function parseListChatsPage(topArr: unknown): ListChatsPage {
       continue;
     }
 
-    const chatId = typeof rawItem[0] === 'string' ? rawItem[0] : '';
+    const chatId = typeof rawItem[MAZIQC_ITEM_INDEX.CHAT_ID] === 'string'
+      ? rawItem[MAZIQC_ITEM_INDEX.CHAT_ID]
+      : '';
     if (!chatId) {
       continue;
     }
 
-    const title = typeof rawItem[1] === 'string' && rawItem[1].trim().length > 0
-      ? rawItem[1]
+    const rawTitle = rawItem[MAZIQC_ITEM_INDEX.TITLE];
+    const title = typeof rawTitle === 'string' && rawTitle.trim().length > 0
+      ? rawTitle
       : '(无标题对话)';
 
-    const updatedAt = extractUpdatedAtMs(rawItem[5]);
-    const chatType = typeof rawItem[9] === 'number' ? rawItem[9] : null;
+    const updatedAt = extractUpdatedAtMs(rawItem[MAZIQC_ITEM_INDEX.UPDATED_AT_TUPLE]);
+    const rawType = rawItem[MAZIQC_ITEM_INDEX.CHAT_TYPE];
+    const chatType = typeof rawType === 'number' ? rawType : null;
     const { isPinned, pinnedUncertain } = evaluatePinnedFailSafe(rawItem);
 
     items.push({
@@ -100,7 +112,7 @@ export async function fetchAllChats(
   options: FetchAllChatsOptions = {},
 ): Promise<FetchAllChatsResult> {
   const pageSize = options.pageSize ?? 50;
-  const rpcId = options.rpcId ?? DEFAULT_RPC_IDS.LIST_CHATS;
+  const rpcId = options.rpcId ?? SLICE1_RPC_IDS.LIST_CHATS;
   const minDelayMs = options.minDelayMs ?? 150;
   const maxDelayMs = options.maxDelayMs ?? 250;
   const maxPages = options.maxPages ?? 200;
@@ -112,12 +124,10 @@ export async function fetchAllChats(
 
   let cursor: string | null = null;
   let pageCount = 0;
-  let stoppedEarly = false;
 
   while (pageCount < maxPages) {
     if (signal?.aborted) {
-      stoppedEarly = true;
-      break;
+      return { items, pageCount, stoppedEarly: true, stopReason: 'aborted' };
     }
 
     if (pageCount > 0) {
@@ -125,14 +135,19 @@ export async function fetchAllChats(
       if (delay > 0) {
         const aborted = await sleepWithAbort(delay, signal);
         if (aborted) {
-          stoppedEarly = true;
-          break;
+          return { items, pageCount, stoppedEarly: true, stopReason: 'aborted' };
         }
       }
     }
 
     const payload = buildListChatsPayload(pageSize, cursor);
     const rawPage = await invokeRpc(rpcId, payload);
+
+    // Check abort BEFORE mutating state or emitting progress for an in-flight response.
+    if (signal?.aborted) {
+      return { items, pageCount, stoppedEarly: true, stopReason: 'aborted' };
+    }
+
     const page = parseListChatsPage(rawPage);
     pageCount += 1;
 
@@ -147,20 +162,19 @@ export async function fetchAllChats(
 
     options.onProgress?.(items.length, pageCount, newBatch);
 
-    if (signal?.aborted) {
-      stoppedEarly = true;
-      break;
+    if (!page.nextCursor) {
+      return { items, pageCount, stoppedEarly: false, stopReason: 'completed' };
     }
 
-    if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
-      break;
+    if (seenCursors.has(page.nextCursor)) {
+      return { items, pageCount, stoppedEarly: true, stopReason: 'cursor_loop' };
     }
 
     seenCursors.add(page.nextCursor);
     cursor = page.nextCursor;
   }
 
-  return { items, pageCount, stoppedEarly };
+  return { items, pageCount, stoppedEarly: true, stopReason: 'max_pages' };
 }
 
 function extractUpdatedAtMs(rawTs: unknown): number {
@@ -180,11 +194,11 @@ function evaluatePinnedFailSafe(rawItem: unknown[]): {
   isPinned: boolean;
   pinnedUncertain: boolean;
 } {
-  if (rawItem.length <= 10) {
+  if (rawItem.length <= MAZIQC_ITEM_INDEX.PINNED_MARKER) {
     return { isPinned: false, pinnedUncertain: false };
   }
 
-  const marker = rawItem[10];
+  const marker = rawItem[MAZIQC_ITEM_INDEX.PINNED_MARKER];
   if (marker === null || marker === undefined || marker === false || marker === 0) {
     return { isPinned: false, pinnedUncertain: false };
   }

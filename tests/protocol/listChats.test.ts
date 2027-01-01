@@ -40,13 +40,10 @@ describe('listChats (MaZiqc)', () => {
     const page = parseListChatsPage(MAZIQC_PINNED_FAILSAFE_PAYLOAD);
 
     expect(page.items).toHaveLength(3);
-    // Explicitly pinned
     expect(page.items[0].isPinned).toBe(true);
     expect(page.items[0].pinnedUncertain).toBe(false);
-    // Malformed pinned metadata -> Fail-Safe locked
     expect(page.items[1].isPinned).toBe(true);
     expect(page.items[1].pinnedUncertain).toBe(true);
-    // Explicitly normal
     expect(page.items[2].isPinned).toBe(false);
     expect(page.items[2].pinnedUncertain).toBe(false);
   });
@@ -68,14 +65,16 @@ describe('listChats (MaZiqc)', () => {
     expect(invokeRpc).toHaveBeenCalledTimes(2);
     expect(result.items.map((c) => c.chatId)).toEqual(['c_demo_001', 'c_demo_002', 'c_demo_003']);
     expect(result.stoppedEarly).toBe(false);
+    expect(result.stopReason).toBe('completed');
     expect(progressUpdates).toEqual([
       { loaded: 2, page: 1 },
       { loaded: 3, page: 2 },
     ]);
   });
 
-  it('stops cleanly mid-pagination when AbortSignal is triggered', async () => {
+  it('discards in-flight page and stops cleanly when AbortSignal triggers during RPC', async () => {
     const controller = new AbortController();
+    const onProgress = vi.fn();
     const invokeRpc = vi.fn().mockImplementation(async () => {
       controller.abort();
       return MAZIQC_PAGE_1_PAYLOAD;
@@ -86,10 +85,28 @@ describe('listChats (MaZiqc)', () => {
       minDelayMs: 0,
       maxDelayMs: 0,
       signal: controller.signal,
+      onProgress,
     });
 
     expect(invokeRpc).toHaveBeenCalledTimes(1);
-    expect(result.items).toHaveLength(2);
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(result.items).toHaveLength(0);
     expect(result.stoppedEarly).toBe(true);
+    expect(result.stopReason).toBe('aborted');
+  });
+
+  it('marks stoppedEarly and max_pages when maxPages guard is reached with remaining cursor', async () => {
+    const invokeRpc = vi.fn().mockResolvedValue(MAZIQC_PAGE_1_PAYLOAD);
+
+    const result = await fetchAllChats(invokeRpc, {
+      pageSize: 50,
+      minDelayMs: 0,
+      maxDelayMs: 0,
+      maxPages: 1,
+    });
+
+    expect(result.pageCount).toBe(1);
+    expect(result.stoppedEarly).toBe(true);
+    expect(result.stopReason).toBe('max_pages');
   });
 });

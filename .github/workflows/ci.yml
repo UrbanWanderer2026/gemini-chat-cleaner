@@ -36,7 +36,7 @@ jobs:
 
       - name: Scan for leaked secrets or raw captures
         run: |
-          if grep -rnE "SIDCC=|__Secure-1PSID|APISID=|SNlM0e[\"']?\s*[:=]\s*[\"']A[A-Za-z0-9_-]{20,}" src/ tests/ public/; then
+          if grep -rnE "SIDCC=|__Secure-1PSID|APISID=|SNlM0e[\"']?\s*[:=]\s*[\"']A[A-Za-z0-9_-]{20,}" src/ tests/ public/ scripts/ PLAN.md README.md; then
             echo "ERROR: Potential secret or real token detected in tracked files!"
             exit 1
           fi

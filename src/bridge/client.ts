@@ -1,4 +1,5 @@
 import { parseBatchExecuteResponse } from '../protocol/batchexecute';
+import { isSameWindowMessage, isValidBridgeResponse } from '../shared/bridgeGuards';
 import {
   BRIDGE_CHANNEL,
   RpcError,
@@ -21,18 +22,6 @@ function generateRequestId(): string {
   return `gcc_${Date.now()}_${requestCounter}`;
 }
 
-function isBridgeResponse(data: unknown): data is BridgeResponse {
-  if (!data || typeof data !== 'object') {
-    return false;
-  }
-  const obj = data as Record<string, unknown>;
-  return (
-    obj['channel'] === BRIDGE_CHANNEL &&
-    obj['direction'] === 'MAIN_TO_ISOLATED' &&
-    typeof obj['requestId'] === 'string'
-  );
-}
-
 function ensureListener(): void {
   if (listenerAttached) {
     return;
@@ -40,10 +29,7 @@ function ensureListener(): void {
   listenerAttached = true;
 
   window.addEventListener('message', (event: MessageEvent<unknown>) => {
-    if (event.source !== window || event.origin !== window.location.origin) {
-      return;
-    }
-    if (!isBridgeResponse(event.data)) {
+    if (!isSameWindowMessage(event) || !isValidBridgeResponse(event.data)) {
       return;
     }
 
@@ -128,7 +114,7 @@ export async function ensureMainWorldReady(
 export async function callGeminiRpc(
   rpcId: string,
   payload: unknown,
-  options: { timeoutMs?: number; allowedRpcIds?: string[] } = {},
+  options: { timeoutMs?: number } = {},
 ): Promise<unknown> {
   const timeoutMs = options.timeoutMs ?? 15000;
 
@@ -140,7 +126,6 @@ export async function callGeminiRpc(
       type: 'RPC_CALL',
       rpcId,
       payload,
-      allowedRpcIds: options.allowedRpcIds,
     },
     timeoutMs,
   );

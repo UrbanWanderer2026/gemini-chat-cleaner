@@ -1,9 +1,9 @@
 import { buildBatchExecuteUrl, extractAccountPath } from '../protocol/accountPath';
 import { encodeBatchExecuteForm, isValidRpcId } from '../protocol/batchexecute';
+import { isSameWindowMessage, isValidBridgeRequest } from '../shared/bridgeGuards';
 import {
   BRIDGE_CHANNEL,
-  DEFAULT_RPC_IDS,
-  type BridgeRequest,
+  SLICE1_RPC_IDS,
   type BridgeResponse,
   type RpcErrorCode,
   type WizCredentials,
@@ -16,12 +16,12 @@ declare global {
   }
 }
 
-const BASE_ALLOWED_RPC_IDS = new Set<string>(Object.values(DEFAULT_RPC_IDS));
-
 /**
- * Incrementing _reqid counter matching Google's batchexecute convention
- * (random 4-digit seed, incremented by 100000 per request).
+ * Internally managed RPC whitelist (Slice 1 only allows read-only MaZiqc).
+ * Future hot-overrides will be loaded via controlled config rather than per-request self-declaration.
  */
+const ALLOWED_RPC_IDS = new Set<string>(Object.values(SLICE1_RPC_IDS));
+
 let currentReqId = 100000 + Math.floor(Math.random() * 9000);
 
 function nextReqId(): number {
@@ -53,17 +53,8 @@ function readWizCredentials(): WizCredentials | null {
   };
 }
 
-function isAllowedRpcId(rpcId: string, extraAllowed?: string[]): boolean {
-  if (!isValidRpcId(rpcId)) {
-    return false;
-  }
-  if (BASE_ALLOWED_RPC_IDS.has(rpcId)) {
-    return true;
-  }
-  if (Array.isArray(extraAllowed)) {
-    return extraAllowed.some((candidate) => candidate === rpcId && isValidRpcId(candidate));
-  }
-  return false;
+function isAllowedRpcId(rpcId: string): boolean {
+  return isValidRpcId(rpcId) && ALLOWED_RPC_IDS.has(rpcId);
 }
 
 function postResponse(response: BridgeResponse): void {
@@ -92,9 +83,8 @@ async function handleRpcCall(
   requestId: string,
   rpcId: string,
   payload: unknown,
-  allowedRpcIds?: string[],
 ): Promise<void> {
-  if (!isAllowedRpcId(rpcId, allowedRpcIds)) {
+  if (!isAllowedRpcId(rpcId)) {
     postRpcError(requestId, 'INVALID_RPC_ID', `未授权或格式非法的 rpcId: ${rpcId}`);
     return;
   }
@@ -151,19 +141,6 @@ async function handleRpcCall(
   }
 }
 
-function isValidBridgeRequest(data: unknown): data is BridgeRequest {
-  if (!data || typeof data !== 'object') {
-    return false;
-  }
-  const obj = data as Record<string, unknown>;
-  return (
-    obj['channel'] === BRIDGE_CHANNEL &&
-    obj['direction'] === 'ISOLATED_TO_MAIN' &&
-    typeof obj['requestId'] === 'string' &&
-    (obj['type'] === 'PING' || obj['type'] === 'RPC_CALL')
-  );
-}
-
 function initMainWorldBridge(): void {
   if (window.__GEMINI_CHAT_CLEANER_MAIN_LOADED__) {
     return;
@@ -171,10 +148,7 @@ function initMainWorldBridge(): void {
   window.__GEMINI_CHAT_CLEANER_MAIN_LOADED__ = true;
 
   window.addEventListener('message', (event: MessageEvent<unknown>) => {
-    if (event.source !== window || event.origin !== window.location.origin) {
-      return;
-    }
-    if (!isValidBridgeRequest(event.data)) {
+    if (!isSameWindowMessage(event) || !isValidBridgeRequest(event.data)) {
       return;
     }
 
@@ -193,7 +167,7 @@ function initMainWorldBridge(): void {
       return;
     }
 
-    void handleRpcCall(req.requestId, req.rpcId, req.payload, req.allowedRpcIds);
+    void handleRpcCall(req.requestId, req.rpcId, req.payload);
   });
 }
 

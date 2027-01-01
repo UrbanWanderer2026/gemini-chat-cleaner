@@ -5,10 +5,8 @@
 
 export const BRIDGE_CHANNEL = 'GEMINI_CHAT_CLEANER_BRIDGE' as const;
 
-export const DEFAULT_RPC_IDS = {
+export const SLICE1_RPC_IDS = {
   LIST_CHATS: 'MaZiqc',
-  READ_CHAT: 'hNvQHb',
-  DELETE_CHAT: 'GzXR5e',
 } as const;
 
 export type RpcErrorCode =
@@ -17,9 +15,7 @@ export type RpcErrorCode =
   | 'INVALID_RPC_ID'
   | 'NETWORK_ERROR'
   | 'PARSE_ERROR'
-  | 'BRIDGE_TIMEOUT'
-  | 'CONTEXT_INVALIDATED'
-  | 'ABORTED';
+  | 'BRIDGE_TIMEOUT';
 
 export class RpcError extends Error {
   public readonly code: RpcErrorCode;
@@ -78,7 +74,6 @@ export type BridgeRequest =
       type: 'RPC_CALL';
       rpcId: string;
       payload: unknown;
-      allowedRpcIds?: string[];
     };
 
 export type BridgeResponse =

@@ -99,6 +99,27 @@ const PANEL_STYLES = `
     font-size: 16px;
     line-height: 1;
   }
+  .gcc-progress-track {
+    height: 3px;
+    width: 100%;
+    background: #e2e8f0;
+    overflow: hidden;
+    display: none;
+  }
+  .gcc-progress-track.active {
+    display: block;
+  }
+  .gcc-progress-bar {
+    height: 100%;
+    width: 35%;
+    background: #2563eb;
+    border-radius: 2px;
+    animation: gcc-indeterminate 1.2s ease-in-out infinite;
+  }
+  @keyframes gcc-indeterminate {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(380%); }
+  }
   .gcc-status-bar {
     padding: 10px 16px;
     font-size: 12px;
@@ -191,6 +212,7 @@ export class ChatListPanel {
   private readonly host: HTMLDivElement;
   private readonly drawer: HTMLDivElement;
   private readonly countBadge: HTMLSpanElement;
+  private readonly progressTrack: HTMLDivElement;
   private readonly statusText: HTMLSpanElement;
   private readonly reloadBtn: HTMLButtonElement;
   private readonly stopBtn: HTMLButtonElement;
@@ -257,6 +279,14 @@ export class ChatListPanel {
     actions.append(this.reloadBtn, this.stopBtn, closeBtn);
     header.append(titleWrap, actions);
 
+    this.progressTrack = document.createElement('div');
+    this.progressTrack.className = 'gcc-progress-track';
+    this.progressTrack.setAttribute('role', 'progressbar');
+    this.progressTrack.setAttribute('aria-label', '正在加载对话列表');
+    const progressBar = document.createElement('div');
+    progressBar.className = 'gcc-progress-bar';
+    this.progressTrack.appendChild(progressBar);
+
     const statusBar = document.createElement('div');
     statusBar.className = 'gcc-status-bar';
     this.statusText = document.createElement('span');
@@ -269,7 +299,7 @@ export class ChatListPanel {
     this.listEl = document.createElement('ul');
     this.listEl.className = 'gcc-list';
 
-    this.drawer.append(header, statusBar, this.errorBox, this.listEl);
+    this.drawer.append(header, this.progressTrack, statusBar, this.errorBox, this.listEl);
     shadow.appendChild(this.drawer);
     document.documentElement.appendChild(this.host);
   }
@@ -295,6 +325,7 @@ export class ChatListPanel {
   public setLoading(loading: boolean, message: string): void {
     this.reloadBtn.disabled = loading;
     this.stopBtn.style.display = loading ? 'inline-block' : 'none';
+    this.progressTrack.classList.toggle('active', loading);
     this.statusText.textContent = message;
   }
 
@@ -322,42 +353,42 @@ export class ChatListPanel {
 
     const fragment = document.createDocumentFragment();
     for (const item of items) {
-      const li = document.createElement('li');
-      li.className = 'gcc-item';
+      fragment.appendChild(this.createChatRow(item));
+    }
+    this.listEl.appendChild(fragment);
+  }
 
-      const top = document.createElement('div');
-      top.className = 'gcc-item-top';
+  private createChatRow(item: ChatItem): HTMLLIElement {
+    const li = document.createElement('li');
+    li.className = 'gcc-item';
 
-      const link = document.createElement('a');
-      link.className = 'gcc-item-title';
-      link.textContent = item.title;
-      link.href = `${this.accountPath}/app/${encodeURIComponent(item.chatId.replace(/^c_/, ''))}`;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      top.appendChild(link);
+    const top = document.createElement('div');
+    top.className = 'gcc-item-top';
 
-      if (item.isPinned) {
-        const pin = document.createElement('span');
-        pin.className = 'gcc-pin-tag';
-        pin.textContent = item.pinnedUncertain ? '置顶保护(异常格式)' : '已置顶';
-        top.appendChild(pin);
-      }
+    const link = document.createElement('a');
+    link.className = 'gcc-item-title';
+    link.textContent = item.title;
+    link.href = `${this.accountPath}/app/${encodeURIComponent(item.chatId.replace(/^c_/, ''))}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    top.appendChild(link);
 
-      const meta = document.createElement('div');
-      meta.className = 'gcc-item-meta';
-
-      const timeSpan = document.createElement('span');
-      timeSpan.textContent = formatTimestamp(item.updatedAt);
-
-      const idSpan = document.createElement('span');
-      idSpan.textContent = item.chatId;
-
-      meta.append(timeSpan, idSpan);
-      li.append(top, meta);
-      fragment.appendChild(li);
+    if (item.isPinned) {
+      const pin = document.createElement('span');
+      pin.className = 'gcc-pin-tag';
+      pin.textContent = item.pinnedUncertain ? '置顶保护(异常格式)' : '已置顶';
+      top.appendChild(pin);
     }
 
-    this.listEl.appendChild(fragment);
+    const meta = document.createElement('div');
+    meta.className = 'gcc-item-meta';
+
+    const timeSpan = document.createElement('span');
+    timeSpan.textContent = formatTimestamp(item.updatedAt);
+
+    meta.appendChild(timeSpan);
+    li.append(top, meta);
+    return li;
   }
 }
 

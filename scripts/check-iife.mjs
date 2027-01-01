@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const files = ['dist/content.js', 'dist/mainWorld.js', 'dist/serviceWorker.js'];
-const esmTopLevelPattern = /^\s*(import\s+|export\s+)/m;
+const esmTopLevelPattern = /^(?:import(?:\s|['"{*])|export(?:\s|['"{*]))/m;
 
 let failed = false;
 

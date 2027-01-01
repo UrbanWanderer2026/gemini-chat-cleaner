@@ -1,6 +1,7 @@
 import { callGeminiRpc, ensureMainWorldReady } from '../bridge/client';
 import { fetchAllChats } from '../protocol/listChats';
-import { RpcError, type ChatItem, type TogglePanelMessage } from '../shared/types';
+import { isTogglePanelMessage } from '../shared/bridgeGuards';
+import { RpcError, type ChatItem } from '../shared/types';
 import { ChatListPanel } from '../ui/panel';
 
 let panel: ChatListPanel | null = null;
@@ -40,6 +41,8 @@ async function startLoadingChats(): Promise<void> {
   const controller = new AbortController();
   currentAbortController = controller;
 
+  const isStale = (): boolean => currentAbortController !== controller;
+
   loadedItems = [];
   ui.setError(null);
   ui.renderItems([]);
@@ -47,6 +50,10 @@ async function startLoadingChats(): Promise<void> {
 
   try {
     const handshake = await ensureMainWorldReady();
+    if (isStale() || controller.signal.aborted) {
+      return;
+    }
+
     ui.setAccountPath(handshake.accountPath);
 
     if (!handshake.hasCredentials) {
@@ -58,42 +65,59 @@ async function startLoadingChats(): Promise<void> {
 
     ui.setLoading(true, '已连接，正在分页拉取全量对话...');
 
-    const result = await fetchAllChats(
-      (rpcId, payload) => callGeminiRpc(rpcId, payload),
-      {
-        pageSize: 50,
-        minDelayMs: 150,
-        maxDelayMs: 250,
-        signal: controller.signal,
-        onProgress: (loadedCount, pageCount, batch) => {
-          if (batch.length > 0) {
-            loadedItems = loadedItems.concat(batch);
-            ui.renderItems(loadedItems);
-          }
-          ui.setLoading(
-            true,
-            `正在加载：已拉取 ${loadedCount} 条（第 ${pageCount} 页）...`,
-          );
-        },
+    const result = await fetchAllChats(callGeminiRpc, {
+      pageSize: 50,
+      minDelayMs: 150,
+      maxDelayMs: 250,
+      signal: controller.signal,
+      onProgress: (loadedCount, pageCount, batch) => {
+        if (isStale() || controller.signal.aborted) {
+          return;
+        }
+        if (batch.length > 0) {
+          loadedItems = loadedItems.concat(batch);
+          ui.renderItems(loadedItems);
+        }
+        ui.setLoading(
+          true,
+          `正在加载：已拉取 ${loadedCount} 条（第 ${pageCount} 页）...`,
+        );
       },
-    );
+    });
+
+    if (isStale()) {
+      return;
+    }
 
     loadedItems = result.items;
-    hasLoadedOnce = true;
     ui.renderItems(loadedItems);
 
-    if (result.stoppedEarly) {
-      ui.setLoading(
-        false,
-        `已停止加载：当前保留 ${result.items.length} 条（共 ${result.pageCount} 页）`,
-      );
-    } else {
+    if (result.stopReason === 'completed') {
+      hasLoadedOnce = true;
       ui.setLoading(
         false,
         `全量加载完成：共 ${result.items.length} 条对话（${result.pageCount} 页）`,
       );
+    } else if (result.stopReason === 'max_pages') {
+      ui.setLoading(
+        false,
+        `已触发最大页数保护（${result.pageCount} 页）：当前展示 ${result.items.length} 条`,
+      );
+    } else if (result.stopReason === 'cursor_loop') {
+      ui.setLoading(
+        false,
+        `检测到重复分页游标并已中止：当前展示 ${result.items.length} 条`,
+      );
+    } else {
+      ui.setLoading(
+        false,
+        `已停止加载：当前保留 ${result.items.length} 条（共 ${result.pageCount} 页）`,
+      );
     }
   } catch (err) {
+    if (isStale()) {
+      return;
+    }
     if (isContextInvalidatedError(err)) {
       ui.setError('扩展已更新或重载（Extension context invalidated），请刷新当前 Gemini 页面。');
     } else if (err instanceof RpcError) {
@@ -128,11 +152,7 @@ function registerRuntimeListener(): void {
   try {
     chrome.runtime.onMessage.addListener((message: unknown) => {
       try {
-        if (
-          message &&
-          typeof message === 'object' &&
-          (message as TogglePanelMessage).type === 'TOGGLE_PANEL'
-        ) {
+        if (isTogglePanelMessage(message)) {
           handleTogglePanel();
         }
       } catch (err) {
