@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript type check
+        run: npm run compile
+
+      - name: Run unit tests (Vitest)
+        run: npm run test:run
+
+      - name: Build MV3 IIFE bundles
+        run: npm run build
+
+      - name: Verify IIFE bundle purity
+        run: npm run check:iife
+
+      - name: Scan for leaked secrets or raw captures
+        run: |
+          if grep -rnE "SIDCC=|__Secure-1PSID|APISID=|SNlM0e[\"']?\s*[:=]\s*[\"']A[A-Za-z0-9_-]{20,}" src/ tests/ public/ scripts/ PLAN.md README.md; then
+            echo "ERROR: Potential secret or real token detected in tracked files!"
+            exit 1
+          fi
+          echo "PASS: No leaked secrets detected."
