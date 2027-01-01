@@ -1,8 +1,9 @@
 import type { Locale } from '../shared/prefs';
 import type { RpcIdConfig } from '../shared/rpcConfig';
 import type { ChatItem } from '../shared/types';
+import type { QuickChip, SortOrder, TimePreset } from '../selection/filterStore';
 import { ConfirmModal, type ConfirmModalOptions } from './confirmModal';
-import { t } from './i18n';
+import { t, type I18nKey } from './i18n';
 import { SettingsDrawer } from './settingsDrawer';
 import { accountPathLabel } from './state';
 
@@ -17,6 +18,7 @@ export interface PanelCallbacks {
   onProtectPinnedToggle: (protect: boolean) => void;
   onToggleSelect: (chatId: string, shiftKey: boolean) => void;
   onSelectAll: () => void;
+  onSelectAllUnpinned: () => void;
   onInvertSelection: () => void;
   onClearSelection: () => void;
   onLoadMoreWindow: () => void;
@@ -24,6 +26,7 @@ export interface PanelCallbacks {
   onExportAndDelete: () => void;
   onDeleteSelected: () => void;
   onRetryFailed: () => void;
+  onResumeDelete: () => void;
   onRefreshSidebar: () => void;
   onSaveLocale: (locale: Locale | undefined) => void;
   onToggleFloatingButton: (show: boolean) => void;
@@ -31,6 +34,12 @@ export interface PanelCallbacks {
   onGetRpcConfig: () => RpcIdConfig;
   onGetShowFloatingButton: () => boolean;
   onGetSavedLocale: () => Locale | undefined;
+  onTimePresetChange: (preset: TimePreset) => void;
+  onCustomRangeChange: (afterMs?: number, beforeMs?: number) => void;
+  onSortOrderChange: (order: SortOrder) => void;
+  onChipChange: (chip: QuickChip) => void;
+  onMinimizeTask: () => void;
+  onExpandTask: () => void;
 }
 
 export interface PanelConfirmOptions {
@@ -39,6 +48,8 @@ export interface PanelConfirmOptions {
   items: ChatItem[];
   highRisk: boolean;
   confirmLabel: string;
+  safetyAnchor?: { pinned: number; unselected: number };
+  summaryText?: string;
   onConfirm: () => void;
 }
 
@@ -120,7 +131,8 @@ const PANEL_STYLES = `
   .gcc-btn-danger-soft:hover { background: #fee2e2; }
   .gcc-btn-close { width: 26px; height: 26px; padding: 0; font-size: 16px; line-height: 1; }
   .gcc-btn:focus-visible, .gcc-input:focus-visible, .gcc-item-checkbox:focus-visible,
-  .gcc-item-title:focus-visible, .gcc-float-btn:focus-visible, select:focus-visible {
+  .gcc-item-title:focus-visible, .gcc-float-btn:focus-visible, select:focus-visible,
+  .gcc-filter-select:focus-visible, .gcc-date-input:focus-visible, .gcc-capsule-stop:focus-visible {
     outline: 2px solid #2563eb;
     outline-offset: 2px;
   }
@@ -152,6 +164,26 @@ const PANEL_STYLES = `
     background: #ffffff;
   }
   .gcc-search-row { display: flex; align-items: center; gap: 6px; }
+  .gcc-filter-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .gcc-filter-label { font-size: 11px; color: #64748b; white-space: nowrap; }
+  .gcc-filter-select {
+    font-size: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    padding: 4px 6px;
+    color: #0f172a;
+    background: #ffffff;
+  }
+  .gcc-date-input {
+    font-size: 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    padding: 4px 6px;
+    color: #0f172a;
+    width: 132px;
+  }
+  .gcc-custom-range { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .gcc-custom-range.hidden { display: none; }
   .gcc-input {
     flex: 1;
     border: 1px solid #cbd5e1;
@@ -255,6 +287,11 @@ const PANEL_STYLES = `
     border-top: 1px solid #e5e7eb;
     background: #f8fafc;
     display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .gcc-footer-head {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
@@ -262,6 +299,15 @@ const PANEL_STYLES = `
   }
   .gcc-footer-left { font-size: 12px; font-weight: 600; color: #0f172a; }
   .gcc-footer-actions { display: flex; align-items: center; gap: 6px; }
+  .gcc-zones { display: flex; flex-direction: column; gap: 8px; }
+  .gcc-zone { display: flex; align-items: center; gap: 8px; border-radius: 8px; padding: 6px 8px; }
+  .gcc-zone-safe { border: 1px solid #bbf7d0; background: #f0fdf4; }
+  .gcc-zone-danger { border: 1px solid #fecaca; background: #fef2f2; }
+  .gcc-zone-label { font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .gcc-zone-safe .gcc-zone-label { color: #166534; }
+  .gcc-zone-danger .gcc-zone-label { color: #991b1b; }
+  .gcc-zone-btns { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  .gcc-zone-hint { font-size: 11px; color: #991b1b; }
   .gcc-modal-backdrop {
     position: absolute;
     inset: 0;
@@ -294,6 +340,15 @@ const PANEL_STYLES = `
     background: #e0f2fe;
     border-radius: 6px;
     padding: 4px 8px;
+  }
+  .gcc-safe-anchor {
+    background: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    color: #065f46;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    margin: 0;
   }
   .gcc-preview-list {
     margin: 0;
@@ -329,6 +384,34 @@ const PANEL_STYLES = `
     justify-content: center;
   }
   .gcc-float-btn.visible { display: flex; }
+  .gcc-capsule {
+    position: fixed;
+    right: 18px;
+    bottom: 76px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: #0f172a;
+    color: #ffffff;
+    border-radius: 999px;
+    padding: 8px 12px;
+    font-size: 12px;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.4);
+    z-index: 2147483646;
+    cursor: pointer;
+    max-width: 260px;
+  }
+  .gcc-capsule.hidden { display: none; }
+  .gcc-capsule-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .gcc-capsule-stop {
+    border: 1px solid #fca5a5;
+    background: #dc2626;
+    color: #ffffff;
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 12px;
+    cursor: pointer;
+  }
 `;
 
 export class ChatListPanel {
@@ -340,6 +423,7 @@ export class ChatListPanel {
   private readonly statusText: HTMLSpanElement;
   private readonly reloadBtn: HTMLButtonElement;
   private readonly stopBtn: HTMLButtonElement;
+  private readonly minimizeBtn: HTMLButtonElement;
   private readonly resumeBtn: HTMLButtonElement;
   private readonly searchInput: HTMLInputElement;
   private readonly regexCheckbox: HTMLInputElement;
@@ -348,12 +432,22 @@ export class ChatListPanel {
   private readonly syncBanner: HTMLDivElement;
   private readonly syncText: HTMLSpanElement;
   private readonly retryBtn: HTMLButtonElement;
+  private readonly resumeDeleteBtn: HTMLButtonElement;
   private readonly listEl: HTMLUListElement;
   private readonly selectedCountEl: HTMLSpanElement;
   private readonly exportBtn: HTMLButtonElement;
   private readonly exportDeleteBtn: HTMLButtonElement;
   private readonly deleteBtn: HTMLButtonElement;
   private readonly floatBtn: HTMLButtonElement;
+  private readonly timeSelect: HTMLSelectElement;
+  private readonly customRangeWrap: HTMLDivElement;
+  private readonly customAfterInput: HTMLInputElement;
+  private readonly customBeforeInput: HTMLInputElement;
+  private readonly sortBtn: HTMLButtonElement;
+  private readonly chipSelect: HTMLSelectElement;
+  private readonly capsule: HTMLDivElement;
+  private readonly capsuleText: HTMLSpanElement;
+  private readonly capsuleStopBtn: HTMLButtonElement;
   private readonly callbacks: PanelCallbacks;
   private readonly confirmModal: ConfirmModal;
   private readonly settingsDrawer: SettingsDrawer;
@@ -363,6 +457,7 @@ export class ChatListPanel {
   private accountPath = '';
   private selectedCount = 0;
   private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private sortOrder: SortOrder = 'newest';
 
   constructor(callbacks: PanelCallbacks, initialLocale: Locale) {
     this.callbacks = callbacks;
@@ -411,13 +506,18 @@ export class ChatListPanel {
     );
     this.stopBtn.style.display = 'none';
 
+    this.minimizeBtn = this.makeBtn(t(this.locale, 'progress.minimize'), 'gcc-btn', () =>
+      callbacks.onMinimizeTask(),
+    );
+    this.minimizeBtn.style.display = 'none';
+
     const settingsBtn = this.makeBtn('⚙', 'gcc-btn', () => this.openSettings());
     settingsBtn.title = t(this.locale, 'panel.settingsTitle');
 
     const closeBtn = this.makeBtn('×', 'gcc-btn gcc-btn-close', () => callbacks.onClose());
     closeBtn.title = t(this.locale, 'panel.closeTitle');
 
-    actions.append(this.reloadBtn, this.stopBtn, settingsBtn, closeBtn);
+    actions.append(this.reloadBtn, this.stopBtn, this.minimizeBtn, settingsBtn, closeBtn);
     header.append(titleWrap, actions);
 
     // Progress bar
@@ -457,6 +557,96 @@ export class ChatListPanel {
     regexLabel.append(this.regexCheckbox, document.createTextNode(t(this.locale, 'filter.regex')));
     searchRow.append(this.searchInput, regexLabel);
 
+    // Filter bar (time presets, custom range, sort, quick chip)
+    const filterRow = document.createElement('div');
+    filterRow.className = 'gcc-filter-row';
+
+    const timeLabel = document.createElement('span');
+    timeLabel.className = 'gcc-filter-label';
+    timeLabel.textContent = t(this.locale, 'filter.timeLabel');
+
+    this.timeSelect = document.createElement('select');
+    this.timeSelect.className = 'gcc-filter-select';
+    const timeOptions: Array<[TimePreset, I18nKey]> = [
+      ['all', 'filter.timeAll'],
+      ['older_7d', 'filter.time7d'],
+      ['older_30d', 'filter.time30d'],
+      ['older_90d', 'filter.time90d'],
+      ['custom', 'filter.timeCustom'],
+    ];
+    for (const [value, key] of timeOptions) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = t(this.locale, key);
+      this.timeSelect.appendChild(opt);
+    }
+    this.timeSelect.addEventListener('change', () => {
+      const preset = this.timeSelect.value as TimePreset;
+      this.syncCustomRangeVisibility();
+      callbacks.onTimePresetChange(preset);
+    });
+
+    this.customRangeWrap = document.createElement('div');
+    this.customRangeWrap.className = 'gcc-custom-range hidden';
+    this.customAfterInput = document.createElement('input');
+    this.customAfterInput.type = 'date';
+    this.customAfterInput.className = 'gcc-date-input';
+    this.customAfterInput.title = t(this.locale, 'filter.customAfter');
+    this.customBeforeInput = document.createElement('input');
+    this.customBeforeInput.type = 'date';
+    this.customBeforeInput.className = 'gcc-date-input';
+    this.customBeforeInput.title = t(this.locale, 'filter.customBefore');
+    const emitCustomRange = (): void => {
+      callbacks.onCustomRangeChange(
+        this.dateInputToMs(this.customAfterInput, true),
+        this.dateInputToMs(this.customBeforeInput, false),
+      );
+    };
+    this.customAfterInput.addEventListener('change', emitCustomRange);
+    this.customBeforeInput.addEventListener('change', emitCustomRange);
+    this.customRangeWrap.append(this.customAfterInput, this.customBeforeInput);
+
+    const sortLabel = document.createElement('span');
+    sortLabel.className = 'gcc-filter-label';
+    sortLabel.textContent = t(this.locale, 'filter.sortLabel');
+    this.sortBtn = this.makeBtn(t(this.locale, 'filter.sortNewest'), 'gcc-btn', () => {
+      this.sortOrder = this.sortOrder === 'newest' ? 'oldest' : 'newest';
+      this.sortBtn.textContent = t(
+        this.locale,
+        this.sortOrder === 'newest' ? 'filter.sortNewest' : 'filter.sortOldest',
+      );
+      callbacks.onSortOrderChange(this.sortOrder);
+    });
+
+    const chipLabel = document.createElement('span');
+    chipLabel.className = 'gcc-filter-label';
+    chipLabel.textContent = t(this.locale, 'filter.chipLabel');
+    this.chipSelect = document.createElement('select');
+    this.chipSelect.className = 'gcc-filter-select';
+    const chipOptions: Array<[QuickChip, I18nKey]> = [
+      ['none', 'filter.chipNone'],
+      ['short_title', 'filter.chipShortTitle'],
+    ];
+    for (const [value, key] of chipOptions) {
+      const opt = document.createElement('option');
+      opt.value = value;
+      opt.textContent = t(this.locale, key);
+      this.chipSelect.appendChild(opt);
+    }
+    this.chipSelect.addEventListener('change', () =>
+      callbacks.onChipChange(this.chipSelect.value as QuickChip),
+    );
+
+    filterRow.append(
+      timeLabel,
+      this.timeSelect,
+      this.customRangeWrap,
+      sortLabel,
+      this.sortBtn,
+      chipLabel,
+      this.chipSelect,
+    );
+
     const selRow = document.createElement('div');
     selRow.className = 'gcc-sel-row';
 
@@ -464,6 +654,9 @@ export class ChatListPanel {
     selBtns.className = 'gcc-sel-btns';
     selBtns.append(
       this.makeBtn(t(this.locale, 'select.all'), 'gcc-btn', () => callbacks.onSelectAll()),
+      this.makeBtn(t(this.locale, 'select.allUnpinned'), 'gcc-btn', () =>
+        callbacks.onSelectAllUnpinned(),
+      ),
       this.makeBtn(t(this.locale, 'select.invert'), 'gcc-btn', () =>
         callbacks.onInvertSelection(),
       ),
@@ -484,15 +677,17 @@ export class ChatListPanel {
     );
 
     selRow.append(selBtns, pinLabel);
-    toolbar.append(searchRow, selRow);
+    toolbar.append(searchRow, filterRow, selRow);
 
     // Status bar
     const statusBar = document.createElement('div');
     statusBar.className = 'gcc-status-bar';
     this.statusText = document.createElement('span');
     this.statusText.textContent = t(this.locale, 'status.waiting');
-    this.retryBtn = this.makeBtn(t(this.locale, 'action.retryFailed'), 'gcc-btn gcc-btn-danger-soft', () =>
-      callbacks.onRetryFailed(),
+    this.retryBtn = this.makeBtn(
+      t(this.locale, 'action.retryFailed'),
+      'gcc-btn gcc-btn-danger-soft',
+      () => callbacks.onRetryFailed(),
     );
     this.retryBtn.style.display = 'none';
 
@@ -522,15 +717,34 @@ export class ChatListPanel {
     this.listEl = document.createElement('ul');
     this.listEl.className = 'gcc-list';
 
-    // Action Footer
+    // Action Footer (physically isolated safe / danger zones)
     const footer = document.createElement('div');
     footer.className = 'gcc-footer';
+
+    const footerHead = document.createElement('div');
+    footerHead.className = 'gcc-footer-head';
     this.selectedCountEl = document.createElement('span');
     this.selectedCountEl.className = 'gcc-footer-left';
     this.selectedCountEl.textContent = t(this.locale, 'footer.selected', { count: 0 });
 
-    const footerActions = document.createElement('div');
-    footerActions.className = 'gcc-footer-actions';
+    this.resumeDeleteBtn = this.makeBtn(
+      t(this.locale, 'banner.retryRemaining', { count: 0 }),
+      'gcc-btn gcc-btn-primary',
+      () => callbacks.onResumeDelete(),
+    );
+    this.resumeDeleteBtn.style.display = 'none';
+    footerHead.append(this.selectedCountEl, this.resumeDeleteBtn);
+
+    const zones = document.createElement('div');
+    zones.className = 'gcc-zones';
+
+    const safeZone = document.createElement('div');
+    safeZone.className = 'gcc-zone gcc-zone-safe';
+    const safeLabel = document.createElement('span');
+    safeLabel.className = 'gcc-zone-label';
+    safeLabel.textContent = t(this.locale, 'zone.safe');
+    const safeBtns = document.createElement('div');
+    safeBtns.className = 'gcc-zone-btns';
     this.exportBtn = this.makeBtn(t(this.locale, 'footer.exportOnly'), 'gcc-btn', () =>
       callbacks.onExportOnly(),
     );
@@ -539,11 +753,29 @@ export class ChatListPanel {
       'gcc-btn gcc-btn-primary',
       () => callbacks.onExportAndDelete(),
     );
-    this.deleteBtn = this.makeBtn(t(this.locale, 'footer.delete'), 'gcc-btn gcc-btn-danger', () =>
-      callbacks.onDeleteSelected(),
+    safeBtns.append(this.exportBtn, this.exportDeleteBtn);
+    safeZone.append(safeLabel, safeBtns);
+
+    const dangerZone = document.createElement('div');
+    dangerZone.className = 'gcc-zone gcc-zone-danger';
+    const dangerLabel = document.createElement('span');
+    dangerLabel.className = 'gcc-zone-label';
+    dangerLabel.textContent = t(this.locale, 'zone.danger');
+    const dangerBtns = document.createElement('div');
+    dangerBtns.className = 'gcc-zone-btns';
+    this.deleteBtn = this.makeBtn(
+      t(this.locale, 'footer.deleteDirect'),
+      'gcc-btn gcc-btn-danger',
+      () => callbacks.onDeleteSelected(),
     );
-    footerActions.append(this.exportBtn, this.exportDeleteBtn, this.deleteBtn);
-    footer.append(this.selectedCountEl, footerActions);
+    const dangerHint = document.createElement('span');
+    dangerHint.className = 'gcc-zone-hint';
+    dangerHint.textContent = t(this.locale, 'zone.dangerHint');
+    dangerBtns.append(this.deleteBtn, dangerHint);
+    dangerZone.append(dangerLabel, dangerBtns);
+
+    zones.append(safeZone, dangerZone);
+    footer.append(footerHead, zones);
 
     // Floating button (toggle)
     this.floatBtn = document.createElement('button');
@@ -552,6 +784,23 @@ export class ChatListPanel {
     this.floatBtn.textContent = '⚙';
     this.floatBtn.setAttribute('aria-label', t(this.locale, 'panel.title'));
     this.floatBtn.addEventListener('click', () => callbacks.onTogglePanel());
+
+    // Progress capsule (page corner while task is minimized)
+    this.capsule = document.createElement('div');
+    this.capsule.className = 'gcc-capsule hidden';
+    this.capsule.setAttribute('role', 'status');
+    this.capsuleText = document.createElement('span');
+    this.capsuleText.className = 'gcc-capsule-text';
+    this.capsuleStopBtn = document.createElement('button');
+    this.capsuleStopBtn.type = 'button';
+    this.capsuleStopBtn.className = 'gcc-capsule-stop';
+    this.capsuleStopBtn.textContent = t(this.locale, 'action.stop');
+    this.capsuleStopBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      callbacks.onStopTask();
+    });
+    this.capsule.append(this.capsuleText, this.capsuleStopBtn);
+    this.capsule.addEventListener('click', () => callbacks.onExpandTask());
 
     this.drawer.append(
       header,
@@ -563,7 +812,7 @@ export class ChatListPanel {
       this.listEl,
       footer,
     );
-    shadow.append(this.drawer, this.floatBtn);
+    shadow.append(this.drawer, this.floatBtn, this.capsule);
     document.documentElement.appendChild(this.host);
 
     // Modals
@@ -596,13 +845,19 @@ export class ChatListPanel {
     this.drawer.setAttribute('aria-label', t(locale, 'panel.title'));
     this.reloadBtn.textContent = t(locale, 'action.reload');
     this.stopBtn.textContent = t(locale, 'action.stop');
+    this.minimizeBtn.textContent = t(locale, 'progress.minimize');
     this.resumeBtn.textContent = t(locale, 'action.resume');
     this.retryBtn.textContent = t(locale, 'action.retryFailed');
     this.searchInput.placeholder = t(locale, 'search.placeholder');
     this.selectedCountEl.textContent = t(locale, 'footer.selected', { count: this.selectedCount });
     this.exportBtn.textContent = t(locale, 'footer.exportOnly');
     this.exportDeleteBtn.textContent = t(locale, 'footer.exportDelete');
-    this.deleteBtn.textContent = t(locale, 'footer.delete');
+    this.deleteBtn.textContent = t(locale, 'footer.deleteDirect');
+    this.sortBtn.textContent = t(
+      locale,
+      this.sortOrder === 'newest' ? 'filter.sortNewest' : 'filter.sortOldest',
+    );
+    this.capsuleStopBtn.textContent = t(locale, 'action.stop');
     this.floatBtn.setAttribute('aria-label', t(locale, 'panel.title'));
   }
 
@@ -636,7 +891,10 @@ export class ChatListPanel {
   public setAccountPath(accountPath: string): void {
     this.accountPath = accountPath;
     if (accountPath) {
-      this.accountBadge.textContent = accountPathLabel(accountPath, t(this.locale, 'confirm.accountDefault'));
+      this.accountBadge.textContent = accountPathLabel(
+        accountPath,
+        t(this.locale, 'confirm.accountDefault'),
+      );
       this.accountBadge.classList.remove('hidden');
     } else {
       this.accountBadge.classList.add('hidden');
@@ -648,6 +906,10 @@ export class ChatListPanel {
     this.stopBtn.style.display = busy ? 'inline-block' : 'none';
     this.progressTrack.classList.toggle('active', busy);
     this.statusText.textContent = message;
+  }
+
+  public setMinimizeEnabled(visible: boolean): void {
+    this.minimizeBtn.style.display = visible ? 'inline-block' : 'none';
   }
 
   public setError(message: string | null): void {
@@ -681,6 +943,24 @@ export class ChatListPanel {
 
   public setResumeLoad(visible: boolean): void {
     this.resumeBtn.style.display = visible ? 'inline-block' : 'none';
+  }
+
+  public setResumeDeleteCount(count: number): void {
+    if (count > 0) {
+      this.resumeDeleteBtn.textContent = t(this.locale, 'banner.retryRemaining', { count });
+      this.resumeDeleteBtn.style.display = 'inline-block';
+    } else {
+      this.resumeDeleteBtn.style.display = 'none';
+    }
+  }
+
+  public setCapsule(visible: boolean, completed: number, total: number): void {
+    this.capsuleText.textContent = t(this.locale, 'task.deleteProgress', {
+      ok: completed,
+      fail: Math.max(0, total - completed),
+      total,
+    });
+    this.capsule.classList.toggle('hidden', !visible);
   }
 
   public updateSelectionSummary(selectedCount: number, busy: boolean): void {
@@ -748,6 +1028,8 @@ export class ChatListPanel {
       highRisk: opts.highRisk,
       confirmLabel: opts.confirmLabel,
       accountPath: this.accountPath,
+      safetyAnchor: opts.safetyAnchor,
+      summaryText: opts.summaryText,
       onConfirm: opts.onConfirm,
       onClose: () => {
         /* focus restored by modal */
@@ -768,6 +1050,23 @@ export class ChatListPanel {
     if (this.settingsDrawer.isOpen()) {
       this.settingsDrawer.close();
     }
+  }
+
+  private syncCustomRangeVisibility(): void {
+    const isCustom = this.timeSelect.value === 'custom';
+    this.customRangeWrap.classList.toggle('hidden', !isCustom);
+  }
+
+  private dateInputToMs(input: HTMLInputElement, isAfter: boolean): number | undefined {
+    if (!input.value) {
+      return undefined;
+    }
+    const ms = input.valueAsNumber;
+    if (Number.isNaN(ms)) {
+      return undefined;
+    }
+    // Inclusive bounds: start at day 00:00, end at day 23:59:59.999.
+    return isAfter ? ms : ms + 24 * 60 * 60 * 1000 - 1;
   }
 
   private createChatRow(

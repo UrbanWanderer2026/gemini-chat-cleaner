@@ -7,7 +7,7 @@ import {
 } from '../exporter/exportAndDelete';
 import { isHighRiskDeleteBatch, runDeleteQueue } from '../protocol/deleteChat';
 import { fetchAllChats } from '../protocol/listChats';
-import { FilterSelectionStore } from '../selection/filterStore';
+import { FilterSelectionStore, type TimePreset } from '../selection/filterStore';
 import { isTogglePanelMessage } from '../shared/bridgeGuards';
 import { loadUserPrefs, saveUserPrefs, type Locale } from '../shared/prefs';
 import {
@@ -18,6 +18,11 @@ import {
 import { RpcError, type ChatItem } from '../shared/types';
 import { detectInitialLocale, t } from '../ui/i18n';
 import { ChatListPanel } from '../ui/panel';
+import { accountPathLabel } from '../ui/state';
+import {
+  formatDeletionSummaryText,
+  reconcileDeleteSession,
+} from '../queue/deleteSession';
 
 const WINDOW_STEP = 60;
 
@@ -28,6 +33,9 @@ let hasLoadedOnce = false;
 let windowLimit = WINDOW_STEP;
 let lastFailedDeleteItems: ChatItem[] = [];
 let resumeCursor: string | null = null;
+let currentAccountPath = '';
+let taskMinimized = false;
+let lastTaskProgress = { completed: 0, total: 0 };
 
 // Locale + prefs state (persisted under gcc_v2_ namespace with try/catch).
 const safeStorage: Pick<Storage, 'getItem' | 'setItem'> = {
@@ -63,6 +71,10 @@ function applyLocale(next: Locale): void {
   panel?.setLocale(currentLocale);
 }
 
+function currentAccountLabel(): string {
+  return accountPathLabel(currentAccountPath, t(currentLocale, 'confirm.accountDefault'));
+}
+
 function isContextInvalidatedError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return msg.includes('Extension context invalidated');
@@ -92,6 +104,10 @@ function renderListView(): void {
   if (regexErr) {
     ui.setError(t(currentLocale, 'err.regex', { message: regexErr }));
   }
+}
+
+function buildConfirmSummary(items: ChatItem[]): string {
+  return formatDeletionSummaryText(items, currentAccountLabel(), currentLocale);
 }
 
 function getOrCreatePanel(): ChatListPanel {
@@ -137,12 +153,30 @@ function getOrCreatePanel(): ChatListPanel {
         store.setProtectPinned(protect);
         renderListView();
       },
+      onTimePresetChange: (preset) => {
+        applyTimeFilter(preset, undefined, undefined);
+      },
+      onCustomRangeChange: (afterMs, beforeMs) => {
+        applyTimeFilter('custom', afterMs, beforeMs);
+      },
+      onSortOrderChange: (order) => {
+        store.setSortOrder(order);
+        renderListView();
+      },
+      onChipChange: (chip) => {
+        store.setChip(chip);
+        renderListView();
+      },
       onToggleSelect: (chatId, shiftKey) => {
         store.selectWithShift(chatId, shiftKey);
         renderListView();
       },
       onSelectAll: () => {
         store.selectAllVisible();
+        renderListView();
+      },
+      onSelectAllUnpinned: () => {
+        store.selectAllUnpinned();
         renderListView();
       },
       onInvertSelection: () => {
@@ -185,12 +219,18 @@ function getOrCreatePanel(): ChatListPanel {
           return;
         }
         const highRisk = isHighRiskDeleteBatch(selected);
+        const summary = store.getSelectionSummary();
         panel?.openConfirmModal({
           title: t(currentLocale, 'confirm.exportDeleteTitle', { count: selected.length }),
           description: t(currentLocale, 'confirm.exportDeleteDesc'),
           items: selected,
           highRisk,
           confirmLabel: t(currentLocale, 'confirm.exportDeleteConfirm'),
+          safetyAnchor: {
+            pinned: summary.retainedPinnedCount,
+            unselected: summary.retainedUnselectedCount,
+          },
+          summaryText: buildConfirmSummary(selected),
           onConfirm: () => {
             void startExportAndDelete(selected);
           },
@@ -201,12 +241,18 @@ function getOrCreatePanel(): ChatListPanel {
         if (selected.length === 0) {
           return;
         }
+        const summary = store.getSelectionSummary();
         panel?.openConfirmModal({
           title: t(currentLocale, 'confirm.deleteTitle', { count: selected.length }),
           description: t(currentLocale, 'confirm.deleteDesc'),
           items: selected,
           highRisk: isHighRiskDeleteBatch(selected),
           confirmLabel: t(currentLocale, 'confirm.deleteConfirm'),
+          safetyAnchor: {
+            pinned: summary.retainedPinnedCount,
+            unselected: summary.retainedUnselectedCount,
+          },
+          summaryText: buildConfirmSummary(selected),
           onConfirm: () => {
             void startDeleteBatch(selected);
           },
@@ -218,6 +264,13 @@ function getOrCreatePanel(): ChatListPanel {
         }
         const retryBatch = lastFailedDeleteItems.slice();
         void startDeleteBatch(retryBatch);
+      },
+      onResumeDelete: () => {
+        const remaining = store.getSelectedItems();
+        if (remaining.length === 0) {
+          return;
+        }
+        void startDeleteBatch(remaining);
       },
       onRefreshSidebar: () => {
         window.location.reload();
@@ -239,12 +292,37 @@ function getOrCreatePanel(): ChatListPanel {
       onGetRpcConfig: () => getRpcConfig(),
       onGetShowFloatingButton: () => getShowFloatingButton(),
       onGetSavedLocale: () => savedLocale,
+      onMinimizeTask: () => {
+        taskMinimized = true;
+        panel?.setCapsule(true, lastTaskProgress.completed, lastTaskProgress.total);
+        panel?.hide();
+      },
+      onExpandTask: () => {
+        taskMinimized = false;
+        panel?.setCapsule(false, 0, 0);
+        panel?.show();
+      },
     },
     currentLocale,
   );
 
   panel.setFloatingButtonVisible(getShowFloatingButton());
   return panel;
+}
+
+function applyTimeFilter(
+  preset: TimePreset,
+  customAfterMs?: number,
+  customBeforeMs?: number,
+): void {
+  store.setTimeFilter({
+    preset,
+    nowMs: Date.now(),
+    customAfterMs,
+    customBeforeMs,
+  });
+  windowLimit = WINDOW_STEP;
+  renderListView();
 }
 
 async function startLoadingChats(resume = false): Promise<void> {
@@ -267,6 +345,7 @@ async function startLoadingChats(resume = false): Promise<void> {
   ui.setSyncBanner(null);
   ui.setRetryFailedCount(0);
   ui.setResumeLoad(false);
+  ui.setMinimizeEnabled(false);
   renderListView();
   ui.setBusy(true, t(currentLocale, 'status.connecting'));
 
@@ -278,13 +357,11 @@ async function startLoadingChats(resume = false): Promise<void> {
 
     interfaceLocale = handshake.hl;
     applyLocale(getEffectiveLocale());
+    currentAccountPath = handshake.accountPath;
     ui.setAccountPath(handshake.accountPath);
 
     if (!handshake.hasCredentials) {
-      throw new RpcError(
-        'MISSING_CREDENTIALS',
-        t(currentLocale, 'err.credentials'),
-      );
+      throw new RpcError('MISSING_CREDENTIALS', t(currentLocale, 'err.credentials'));
     }
 
     ui.setBusy(true, t(currentLocale, 'status.fetching'));
@@ -308,7 +385,10 @@ async function startLoadingChats(resume = false): Promise<void> {
           store.setItems(accumulated);
           renderListView();
         }
-        ui.setBusy(true, t(currentLocale, 'status.loading', { loaded: loadedCount, page: pageCount }));
+        ui.setBusy(
+          true,
+          t(currentLocale, 'status.loading', { loaded: loadedCount, page: pageCount }),
+        );
       },
     });
 
@@ -366,10 +446,16 @@ async function startDeleteBatch(items: ChatItem[]): Promise<void> {
   activeAbortController = controller;
   const isStale = (): boolean => activeAbortController !== controller;
 
+  const requestedIds = items.map((i) => i.chatId);
   lastFailedDeleteItems = [];
+  taskMinimized = false;
+  lastTaskProgress = { completed: 0, total: items.length };
   ui.setError(null);
   ui.setRetryFailedCount(0);
-  ui.setBusy(true, `准备限流删除 ${items.length} 条对话（按 Esc 可随时中止）...`);
+  ui.setResumeDeleteCount(0);
+  ui.setCapsule(false, 0, 0);
+  ui.setMinimizeEnabled(true);
+  ui.setBusy(true, t(currentLocale, 'task.deletePreparing', { count: items.length }));
   ui.updateSelectionSummary(store.getSelectedCount(), true);
 
   try {
@@ -380,10 +466,20 @@ async function startDeleteBatch(items: ChatItem[]): Promise<void> {
       maxDelayMs: 600,
       signal: controller.signal,
       onProgress: (p) => {
-        if (!isStale()) {
+        if (isStale()) {
+          return;
+        }
+        lastTaskProgress = { completed: p.completed, total: p.total };
+        if (taskMinimized) {
+          ui.setCapsule(true, p.completed, p.total);
+        } else {
           ui.setBusy(
             true,
-            `正在删除：成功 ${p.completed} / 失败 ${p.failed} / 共 ${p.total}（按 Esc 中止）`,
+            t(currentLocale, 'task.deleteProgress', {
+              ok: p.completed,
+              fail: p.failed,
+              total: p.total,
+            }),
           );
         }
       },
@@ -393,15 +489,19 @@ async function startDeleteBatch(items: ChatItem[]): Promise<void> {
       return;
     }
 
-    applyDeleteOutcome(ui, res.succeeded.map((s) => s.item), res.failed, res.aborted);
+    const remainingIds = reconcileDeleteSession(requestedIds, res);
+    applyDeleteOutcome(ui, remainingIds, res.succeeded.map((s) => s.item), res.failed, res.aborted);
   } catch (err) {
     if (!isStale()) {
       handleError(ui, err);
-      ui.setBusy(false, '删除中断');
+      ui.setBusy(false, t(currentLocale, 'status.loadInterrupted'));
+      ui.setCapsule(false, 0, 0);
+      taskMinimized = false;
     }
   } finally {
     if (activeAbortController === controller) {
       activeAbortController = null;
+      ui.setMinimizeEnabled(false);
       renderListView();
     }
   }
@@ -472,9 +572,15 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
   activeAbortController = controller;
   const isStale = (): boolean => activeAbortController !== controller;
 
+  const requestedIds = items.map((i) => i.chatId);
   lastFailedDeleteItems = [];
+  taskMinimized = false;
+  lastTaskProgress = { completed: 0, total: items.length };
   ui.setError(null);
   ui.setRetryFailedCount(0);
+  ui.setResumeDeleteCount(0);
+  ui.setCapsule(false, 0, 0);
+  ui.setMinimizeEnabled(true);
   ui.setBusy(true, `阶段 1/2：正在导出 ${items.length} 条对话（失败将自动阻断删除）...`);
   ui.updateSelectionSummary(store.getSelectedCount(), true);
 
@@ -498,7 +604,12 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
       },
       onDeleteProgress: (p) => {
         if (!isStale()) {
-          ui.setBusy(true, `阶段 2/2 删除中：成功 ${p.completed}/${p.total}（失败 ${p.failed}）`);
+          lastTaskProgress = { completed: p.completed, total: p.total };
+          if (taskMinimized) {
+            ui.setCapsule(true, p.completed, p.total);
+          } else {
+            ui.setBusy(true, `阶段 2/2 删除中：成功 ${p.completed}/${p.total}（失败 ${p.failed}）`);
+          }
         }
       },
     });
@@ -514,12 +625,16 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
           : `导出阶段有 ${res.exportResult.failed.length} 条失败，已自动阻断删除操作以防数据丢失。`,
       );
       ui.setBusy(false, '已阻断删除（导出未全部成功）');
+      ui.setCapsule(false, 0, 0);
+      taskMinimized = false;
       return;
     }
 
     if (res.deleteResult) {
+      const remainingIds = reconcileDeleteSession(requestedIds, res.deleteResult);
       applyDeleteOutcome(
         ui,
+        remainingIds,
         res.deleteResult.succeeded.map((s) => s.item),
         res.deleteResult.failed,
         res.deleteResult.aborted,
@@ -529,10 +644,13 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
     if (!isStale()) {
       handleError(ui, err);
       ui.setBusy(false, '导出并删除中断');
+      ui.setCapsule(false, 0, 0);
+      taskMinimized = false;
     }
   } finally {
     if (activeAbortController === controller) {
       activeAbortController = null;
+      ui.setMinimizeEnabled(false);
       renderListView();
     }
   }
@@ -540,6 +658,7 @@ async function startExportAndDelete(items: ChatItem[]): Promise<void> {
 
 function applyDeleteOutcome(
   ui: ChatListPanel,
+  remainingIds: string[],
   succeededItems: ChatItem[],
   failedEntries: Array<{ item: ChatItem; error: Error }>,
   aborted: boolean,
@@ -549,10 +668,16 @@ function applyDeleteOutcome(
 
   lastFailedDeleteItems = failedEntries.map((f) => f.item);
   ui.setRetryFailedCount(lastFailedDeleteItems.length);
+  ui.setResumeDeleteCount(remainingIds.length);
+
+  taskMinimized = false;
+  ui.setCapsule(false, 0, 0);
 
   if (failedEntries.length > 0) {
     const firstErr = failedEntries[0].error.message;
-    ui.setError(`有 ${failedEntries.length} 条删除失败（首个错误：${firstErr}），可点击「重试失败项」。`);
+    ui.setError(
+      t(currentLocale, 'task.deleteFailed', { count: failedEntries.length, message: firstErr }),
+    );
   }
 
   if (succeededItems.length > 0) {
@@ -562,13 +687,22 @@ function applyDeleteOutcome(
     );
     ui.setSyncBanner(
       deletedCurrent
-        ? `已删除 ${succeededItems.length} 条（含当前打开会话）。为保护草稿未自动刷新，建议同步侧栏。`
-        : `已删除 ${succeededItems.length} 条。为保护未发送草稿未自动刷新页面，可按需同步侧栏。`,
+        ? t(currentLocale, 'banner.syncDeletedCurrent', { count: succeededItems.length })
+        : t(currentLocale, 'banner.syncDeleted', { count: succeededItems.length }),
     );
   }
 
-  const prefix = aborted ? '删除已中止' : '删除完成';
-  ui.setBusy(false, `${prefix}：成功 ${succeededItems.length} 条，失败 ${failedEntries.length} 条`);
+  const prefix = aborted
+    ? t(currentLocale, 'task.deleteAborted')
+    : t(currentLocale, 'task.deleteDone');
+  ui.setBusy(
+    false,
+    t(currentLocale, 'task.deleteResult', {
+      prefix,
+      ok: succeededItems.length,
+      fail: failedEntries.length,
+    }),
+  );
 }
 
 function handleError(ui: ChatListPanel, err: unknown): void {
@@ -599,21 +733,30 @@ function handleTogglePanel(): void {
 
 /**
  * Esc priority stack:
- * 1. Abort running queue
- * 2. Close open confirmation / settings modal
- * 3. Hide panel
+ * 1. Never intercept Esc typed into Gemini's own editors (native inputs/rich text).
+ * 2. Abort running queue (works even while minimized to the corner capsule).
+ * 3. Close open confirmation / settings modal.
+ * 4. Hide panel.
  */
 function registerEscPriorityStack(): void {
   window.addEventListener(
     'keydown',
     (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !panel || !panel.isVisible()) {
+      if (event.key !== 'Escape' || !panel) {
+        return;
+      }
+
+      if (isNativeEditable(event.target)) {
         return;
       }
 
       if (activeAbortController) {
         event.preventDefault();
         activeAbortController.abort();
+        return;
+      }
+
+      if (!panel.isVisible()) {
         return;
       }
 
@@ -628,6 +771,16 @@ function registerEscPriorityStack(): void {
     },
     true,
   );
+}
+
+function isNativeEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    return true;
+  }
+  return target.isContentEditable;
 }
 
 function registerRuntimeListener(): void {

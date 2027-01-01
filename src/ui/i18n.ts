@@ -71,6 +71,10 @@ export const STRINGS = {
   'footer.exportOnly': { 'zh-CN': '导出 MD', en: 'Export MD' },
   'footer.exportDelete': { 'zh-CN': '导出并删除', en: 'Export & delete' },
   'footer.delete': { 'zh-CN': '批量删除', en: 'Bulk delete' },
+  'footer.deleteDirect': {
+    'zh-CN': '直接删除·不导出',
+    en: 'Direct delete (no export)',
+  },
 
   'list.empty': {
     'zh-CN': '当前未加载到对话记录。',
@@ -258,6 +262,55 @@ export const STRINGS = {
   },
 
   'account.label': { 'zh-CN': '账号路径：{path}', en: 'Account: {path}' },
+
+  // Slice 2: filter bar
+  'filter.timeLabel': { 'zh-CN': '时间筛选', en: 'Time filter' },
+  'filter.timeAll': { 'zh-CN': '全部时间', en: 'All time' },
+  'filter.time7d': { 'zh-CN': '超过 7 天', en: 'Older than 7 days' },
+  'filter.time30d': { 'zh-CN': '超过 30 天', en: 'Older than 30 days' },
+  'filter.time90d': { 'zh-CN': '超过 90 天', en: 'Older than 90 days' },
+  'filter.timeCustom': { 'zh-CN': '自定义区间', en: 'Custom range' },
+  'filter.customAfter': { 'zh-CN': '起始(含)', en: 'From (incl.)' },
+  'filter.customBefore': { 'zh-CN': '截止(含)', en: 'To (incl.)' },
+  'filter.sortLabel': { 'zh-CN': '排序', en: 'Sort' },
+  'filter.sortNewest': { 'zh-CN': '最新优先', en: 'Newest first' },
+  'filter.sortOldest': { 'zh-CN': '最旧优先', en: 'Oldest first' },
+  'filter.chipLabel': { 'zh-CN': '快捷筛选', en: 'Quick filter' },
+  'filter.chipNone': { 'zh-CN': '无', en: 'None' },
+  'filter.chipShortTitle': { 'zh-CN': '短标题', en: 'Short title' },
+
+  // Slice 2: action zones
+  'zone.safe': { 'zh-CN': '安全区（先备份）', en: 'Safe zone (backup first)' },
+  'zone.danger': { 'zh-CN': '危险区（不可恢复）', en: 'Danger zone (irreversible)' },
+  'zone.dangerHint': {
+    'zh-CN': '直接删除，不导出备份',
+    en: 'Direct delete, no backup',
+  },
+
+  // Slice 2: progress capsule
+  'progress.deleting': { 'zh-CN': '删除中', en: 'Deleting' },
+  'progress.minimize': { 'zh-CN': '最小化', en: 'Minimize' },
+  'progress.expand': { 'zh-CN': '点击展开', en: 'Click to expand' },
+
+  // Slice 2: delete task status
+  'task.deletePreparing': {
+    'zh-CN': '准备限流删除 {count} 条对话...',
+    en: 'Preparing rate-limited deletion of {count} chats...',
+  },
+  'task.deleteProgress': {
+    'zh-CN': '正在删除：成功 {ok} / 失败 {fail} / 共 {total}',
+    en: 'Deleting: {ok} ok / {fail} failed / {total} total',
+  },
+  'task.deleteAborted': { 'zh-CN': '删除已中止', en: 'Deletion aborted' },
+  'task.deleteDone': { 'zh-CN': '删除完成', en: 'Deletion complete' },
+  'task.deleteFailed': {
+    'zh-CN': '有 {count} 条删除失败（首个错误：{message}）',
+    en: '{count} failed (first error: {message})',
+  },
+  'task.deleteResult': {
+    'zh-CN': '{prefix}：成功 {ok} 条，失败 {fail} 条',
+    en: '{prefix}: {ok} succeeded, {fail} failed',
+  },
 } as const;
 
 export type I18nKey = keyof typeof STRINGS;

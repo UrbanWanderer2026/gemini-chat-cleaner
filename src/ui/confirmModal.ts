@@ -11,6 +11,10 @@ export interface ConfirmModalOptions {
   highRisk: boolean;
   confirmLabel: string;
   accountPath: string;
+  /** Positive safety anchor: how many chats are being safely kept. */
+  safetyAnchor?: { pinned: number; unselected: number };
+  /** Pre-rendered plain-text deletion summary for one-click copy. */
+  summaryText?: string;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -80,8 +84,17 @@ export class ConfirmModal {
     if (!options) {
       return;
     }
-    this.box.textContent = '';
-    const { locale, title, description, items, highRisk, confirmLabel, accountPath } = options;
+    const {
+      locale,
+      title,
+      description,
+      items,
+      highRisk,
+      confirmLabel,
+      accountPath,
+      safetyAnchor,
+      summaryText,
+    } = options;
 
     this.box.setAttribute('aria-label', title);
 
@@ -114,6 +127,34 @@ export class ConfirmModal {
       preview.appendChild(more);
     }
 
+    this.box.append(heading, desc, account);
+
+    // Positive safety anchor: what is being safely retained.
+    if (safetyAnchor) {
+      const anchor = document.createElement('p');
+      anchor.className = 'gcc-safe-anchor';
+      anchor.textContent = t(locale, 'confirm.safeAnchor', {
+        pinned: safetyAnchor.pinned,
+        unselected: safetyAnchor.unselected,
+      });
+      this.box.appendChild(anchor);
+    }
+
+    this.box.appendChild(preview);
+
+    // One-click copy of the deletion title/time summary.
+    if (summaryText) {
+      const copyBtn = this.makeBtn(t(locale, 'confirm.copySummary'), 'gcc-btn', () => {
+        void copyToClipboard(summaryText).then(() => {
+          copyBtn.textContent = t(locale, 'confirm.copied');
+          window.setTimeout(() => {
+            copyBtn.textContent = t(locale, 'confirm.copySummary');
+          }, 1500);
+        });
+      });
+      this.box.appendChild(copyBtn);
+    }
+
     const actions = document.createElement('div');
     actions.className = 'gcc-modal-actions';
     const cancelBtn = this.makeBtn(t(locale, 'confirm.cancel'), 'gcc-btn', () => this.close());
@@ -121,8 +162,6 @@ export class ConfirmModal {
       this.close();
       options.onConfirm();
     });
-
-    this.box.append(heading, desc, account, preview);
 
     if (highRisk) {
       const guardBox = document.createElement('div');
@@ -245,4 +284,30 @@ export class ConfirmModal {
       this.cooldownTimer = null;
     }
   }
+}
+
+function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => {
+      fallbackCopy(text);
+    });
+  }
+  fallbackCopy(text);
+  return Promise.resolve();
+}
+
+function fallbackCopy(text: string): void {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    // Clipboard fallback is best-effort; ignore failures.
+  }
+  document.body.removeChild(ta);
 }
