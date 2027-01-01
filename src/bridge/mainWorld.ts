@@ -1,9 +1,9 @@
 import { buildBatchExecuteUrl, extractAccountPath } from '../protocol/accountPath';
 import { encodeBatchExecuteForm, isValidRpcId } from '../protocol/batchexecute';
 import { isSameWindowMessage, isValidBridgeRequest } from '../shared/bridgeGuards';
+import { loadRpcConfigFromStorage } from '../shared/rpcConfig';
 import {
   BRIDGE_CHANNEL,
-  SLICE1_RPC_IDS,
   type BridgeResponse,
   type RpcErrorCode,
   type WizCredentials,
@@ -15,12 +15,6 @@ declare global {
     __GEMINI_CHAT_CLEANER_MAIN_LOADED__?: boolean;
   }
 }
-
-/**
- * Internally managed RPC whitelist (Slice 1 only allows read-only MaZiqc).
- * Future hot-overrides will be loaded via controlled config rather than per-request self-declaration.
- */
-const ALLOWED_RPC_IDS = new Set<string>(Object.values(SLICE1_RPC_IDS));
 
 let currentReqId = 100000 + Math.floor(Math.random() * 9000);
 
@@ -53,8 +47,16 @@ function readWizCredentials(): WizCredentials | null {
   };
 }
 
+/**
+ * Dynamic RPC whitelist resolved internally from same-origin validated config
+ * (supports settings hot-override while enforcing /^[A-Za-z0-9]{5,8}$/).
+ */
 function isAllowedRpcId(rpcId: string): boolean {
-  return isValidRpcId(rpcId) && ALLOWED_RPC_IDS.has(rpcId);
+  if (!isValidRpcId(rpcId)) {
+    return false;
+  }
+  const cfg = loadRpcConfigFromStorage(window.localStorage);
+  return rpcId === cfg.listChats || rpcId === cfg.readChat || rpcId === cfg.deleteChat;
 }
 
 function postResponse(response: BridgeResponse): void {
